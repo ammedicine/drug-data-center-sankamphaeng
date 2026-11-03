@@ -40,6 +40,7 @@ export default async function UsersPage() {
     username: row.username,
     position: row.position,
     email: row.email,
+    emailVerifiedAt: row.emailVerifiedAt ? row.emailVerifiedAt.toISOString() : null,
     fullName: row.fullName,
     role: row.role,
     facilityId: row.facilityId,

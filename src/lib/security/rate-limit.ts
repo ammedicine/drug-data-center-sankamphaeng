@@ -37,6 +37,18 @@ export const REGISTER_RULE: RateLimitRule = {
   blockMs: 60 * 60_000,
 };
 
+export const ACCOUNT_RECOVERY_RULE: RateLimitRule = {
+  limit: 5,
+  windowMs: 30 * 60_000,
+  blockMs: 30 * 60_000,
+};
+
+export const ACCOUNT_TOKEN_CONSUME_RULE: RateLimitRule = {
+  limit: 10,
+  windowMs: 15 * 60_000,
+  blockMs: 30 * 60_000,
+};
+
 export const EXPORT_RULE: RateLimitRule = {
   limit: 30,
   windowMs: 10 * 60_000,

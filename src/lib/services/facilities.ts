@@ -72,6 +72,7 @@ export interface UserListRow {
   username: string | null;
   position: string | null;
   email: string;
+  emailVerifiedAt: Date | null;
   fullName: string;
   role: UserRole;
   facilityId: string | null;
@@ -89,6 +90,7 @@ export async function listUsers(scopeIds: string[] | null): Promise<UserListRow[
       username: users.username,
       position: users.position,
       email: users.email,
+      emailVerifiedAt: users.emailVerifiedAt,
       fullName: users.fullName,
       role: users.role,
       facilityId: users.facilityId,

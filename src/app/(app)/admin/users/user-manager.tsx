@@ -12,6 +12,10 @@ import {
   formatDateTime,
   inputClass,
 } from "@/components/ui/primitives";
+import {
+  AccountAndEmailStatus,
+  type AccountStatus,
+} from "@/components/ui/account-and-email-status";
 
 import {
   createUserAction,
@@ -26,6 +30,7 @@ export interface ManagedUser {
   username: string | null;
   position: string | null;
   email: string;
+  emailVerifiedAt: string | null;
   fullName: string;
   role: string;
   facilityId: string | null;
@@ -58,28 +63,9 @@ const TABS: Array<[Tab, string]> = [
   ["all", "ทั้งหมด"],
 ];
 
-function statusOf(user: ManagedUser): Tab {
+function statusOf(user: ManagedUser): AccountStatus {
   if (user.isActive) return "active";
   return user.approvedAt ? "inactive" : "pending";
-}
-
-function StatusPill({ user }: { user: ManagedUser }) {
-  const status = statusOf(user);
-  const style =
-    status === "active"
-      ? "bg-ok-soft text-ok"
-      : status === "pending"
-        ? "bg-warn-soft text-warn"
-        : "bg-raised text-muted";
-  const label = status === "active" ? "ใช้งาน" : status === "pending" ? "รออนุมัติ" : "ปิดใช้งาน";
-  return (
-    <span
-      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${style}`}
-    >
-      <span className="size-1.5 rounded-full bg-current" aria-hidden />
-      {label}
-    </span>
-  );
 }
 
 function SubmitButton({
@@ -585,7 +571,10 @@ export function UserManager({
                       {user.facilityName ?? "ทุกสถานบริการ"}
                     </td>
                     <td className="px-4 py-2.5">
-                      <StatusPill user={user} />
+                      <AccountAndEmailStatus
+                        accountStatus={statusOf(user)}
+                        emailVerifiedAt={user.emailVerifiedAt}
+                      />
                     </td>
                     <td className="hidden px-4 py-2.5 text-xs text-muted lg:table-cell">
                       {formatDateTime(user.lastLoginAt)}

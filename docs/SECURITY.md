@@ -13,6 +13,8 @@
 | DB dump รั่ว → ปลอม Agent | secret เก็บแบบเข้ารหัส AES-256-GCM ด้วย `AGENT_SIGNING_SECRET` ที่อยู่นอก DB |
 | ยกระดับสิทธิ์ตัวเอง | FACILITY_ADMIN สร้าง SUPER_ADMIN/ADMIN ไม่ได้ และสร้างผู้ใช้นอกสถานบริการตัวเองไม่ได้ |
 | สมัครสมาชิกเองแล้วเห็นข้อมูลทันที | บัญชีที่สมัครเองถูกสร้างเป็น inactive ต้องรออนุมัติ (`approved_at`) |
+| token ยืนยัน/กู้รหัสผ่านรั่วจาก DB | เก็บเฉพาะ SHA-256, แยก purpose, มีอายุ, ใช้ครั้งเดียว และแทน token เดิมแบบ transaction |
+| ใช้หน้าลืมรหัสผ่านไล่หาบัญชี | ตอบข้อความ generic เหมือนกัน และ rate limit ทั้ง issue/consume |
 | ADMIN แก้ข้อมูลระบบ | `canManageSystem()` เป็น SUPER_ADMIN เท่านั้น ปุ่มถูกซ่อน **และ** server action ปฏิเสธ |
 | ดูข้อมูลนอกหมวดยาที่ได้รับสิทธิ์ | `resolveDrugTypeScope()` ตัดหมวดที่ไม่ได้รับอนุญาตออกเสมอ |
 | ข้อมูลผู้ป่วยรั่วขึ้น cloud | ไม่ดึง/ไม่ส่ง/ไม่เก็บ ชื่อ เลขบัตร ที่อยู่ เบอร์โทร — เก็บเพียง `visit_no` เป็น reference |
@@ -70,6 +72,7 @@ JHCIS password ไม่เคยออกจากเครื่อง Agent �
 | รหัสผ่านผู้ใช้ | `users.password_hash` | bcrypt cost 12 |
 | secret ของ Agent | `agent_credentials.secret_enc` | AES-256-GCM (กุญแจจาก env) |
 | enrollment token | `agent_enrollment_tokens.token_hash` | sha256, ใช้ครั้งเดียว |
+| email/reset token | `account_tokens.token_hash` | sha256, purpose-scoped, expiring, `used_at` เป็น terminal marker |
 | secret ฝั่ง Agent | `agent.config.json` | ไฟล์สิทธิ์ 0600 บนเครื่อง รพ.สต. |
 | JHCIS password | `agent/.env` | ไม่ออกจากเครื่อง ไม่ log ไม่ส่ง API |
 
@@ -90,7 +93,10 @@ JHCIS password ไม่เคยออกจากเครื่อง Agent �
 | 1 | CSP `script-src 'self'` ไม่มี nonce -> Next inject inline script ไม่ได้ หน้าเว็บว่างเปล่าบน production | สูง (ใช้งานไม่ได้) | แก้แล้ว - ย้าย CSP ไป middleware ใช้ nonce ต่อ request + `strict-dynamic` |
 | 2 | `agent.config.json` (secret HMAC ของสถานบริการ) ถูกเขียนที่ `C:\ProgramData\` ซึ่ง `Users` อ่านได้ | **วิกฤต** | แก้แล้ว - ย้ายเข้า `%AGENT_DATA_DIR%` + `icacls` ตัดสิทธิ์เหลือ SYSTEM/Administrators/เจ้าของ (ของเดิมย้ายอัตโนมัติตอนเปิดครั้งแรก) |
 | 3 | `mode: 0o600` ไม่มีผลบน Windows แต่โค้ดเขียนคอมเมนต์ว่า installer จัดการ ACL ให้ (ซึ่งไม่ได้ทำ) | สูง | แก้แล้ว - เรียก `icacls` จริงใน `restrictToOwner()` |
-| 4 | `DATABASE_URL` ที่มี `?ssl=` สามารถ override TLS ของโค้ดได้ | กลาง | แก้แล้ว - บังคับ `minVersion TLSv1.2` + `rejectUnauthorized: true` เสมอ และปฏิเสธ URL ที่สั่งปิด verification (ยืนยัน TiDB ต่อจริงด้วย TLSv1.3) |
+| 4 | `DATABASE_URL` ที่มี `?ssl=` สามารถ override TLS ของโค้ดได้ | กลาง | แก้แล้ว - Production/non-loopback บังคับ `minVersion TLSv1.2` + `rejectUnauthorized: true` และปฏิเสธ URL ที่สั่งปิด verification (ยืนยัน TiDB ต่อจริงด้วย TLSv1.3) |
+
+หมายเหตุสำหรับ local development: Laragon MySQL บน `localhost`/`127.0.0.1` อนุญาต plaintext
+เฉพาะเมื่อ `NODE_ENV` ไม่ใช่ Production; Production และ host อื่นยังบังคับ verified TLS เหมือนเดิม.
 
 ### ความเสี่ยงที่เหลืออยู่ (ยอมรับไว้ พร้อมเหตุผล)
 

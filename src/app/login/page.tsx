@@ -24,6 +24,11 @@ export default async function LoginPage() {
               สมัครสมาชิก
             </Link>
           </p>
+          <p className="mt-2">
+            <Link href="/forgot-password" className="font-medium text-brand hover:underline">
+              ลืมรหัสผ่าน?
+            </Link>
+          </p>
           <p className="mt-2 text-xs">การเข้าใช้งานทุกครั้งถูกบันทึกไว้เพื่อการตรวจสอบ</p>
         </>
       }

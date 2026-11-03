@@ -31,6 +31,11 @@ function createPool(): mysql.Pool {
     );
   }
 
+  const parsed = new URL(url);
+  const isLoopbackDevelopment =
+    process.env.NODE_ENV !== "production" &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost");
+
   return mysql.createPool({
     uri: url,
     // A report page fires up to eight aggregates at once; a pool smaller than
@@ -40,15 +45,19 @@ function createPool(): mysql.Pool {
     enableKeepAlive: true,
     timezone: "Z",
     charset: "utf8mb4_general_ci",
-    // Verified TLS 1.2+, always. A CA bundle may be added; nothing may weaken
-    // this. rejectUnauthorized stays true in every branch below, which is the
-    // property that matters - DATABASE_CA_FILE can only ever make the trust
-    // store larger, never turn verification off.
-    ssl: {
-      minVersion: "TLSv1.2",
-      rejectUnauthorized: true,
-      ...(extraCertificateAuthority() ? { ca: extraCertificateAuthority() } : {}),
-    },
+    // Verified TLS 1.2+ for every Production or non-loopback target. A CA
+    // bundle may only enlarge the trust store; the sole plaintext exception
+    // is non-Production Laragon on localhost below.
+    // Laragon's isolated loopback MySQL uses a self-signed certificate. Local
+    // development may connect without TLS because traffic never leaves the
+    // machine; every non-loopback or Production target still requires verified TLS.
+    ssl: isLoopbackDevelopment
+      ? undefined
+      : {
+          minVersion: "TLSv1.2",
+          rejectUnauthorized: true,
+          ...(extraCertificateAuthority() ? { ca: extraCertificateAuthority() } : {}),
+        },
   });
 }
 

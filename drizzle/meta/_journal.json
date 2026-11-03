@@ -106,6 +106,13 @@
       "when": 1792510542465,
       "tag": "0014_global_sync_backfill",
       "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "5",
+      "when": 1793242750120,
+      "tag": "0015_auth_recovery",
+      "breakpoints": true
     }
   ]
 }

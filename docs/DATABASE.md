@@ -8,6 +8,7 @@ Migration: `npm run db:generate` → ไฟล์ใน `drizzle/` → `npm run 
 | ตาราง | หน้าที่ | คีย์สำคัญ |
 |---|---|---|
 | `users` | ผู้ใช้ + role + facility ที่ผูก | `users_email_uq` |
+| `account_tokens` | token ยืนยันอีเมล/กู้รหัสผ่าน (เก็บ SHA-256, ใช้ครั้งเดียว) | `account_tokens_hash_uq` |
 | `facilities` | รพ.สต. | `facilities_code_uq`, `facilities_pcucode_uq` |
 | `facility_users` | สิทธิ์เพิ่มเติมข้ามสถานบริการ | PK (facility_id, user_id) |
 | `agents` | Agent ของแต่ละสถานบริการ + สถานะ + watermark | `agents_facility_idx` |
@@ -23,6 +24,9 @@ Migration: `npm run db:generate` → ไฟล์ใน `drizzle/` → `npm run 
 | `system_settings` | ค่าตั้งระบบ | PK setting_key |
 
 ทุกตารางมี `created_at` / `updated_at` (ยกเว้นตารางที่เป็น log ล้วน)
+
+Migration 0015 เพิ่ม `users.email_verified_at` แบบ nullable และ `account_tokens` แบบ additive;
+ความหมาย `used_at` และ transaction contract อยู่ใน `docs/AUTH_RECOVERY.md`.
 
 ## drug_usage — หัวใจของระบบ
 

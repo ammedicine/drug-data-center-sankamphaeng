@@ -10,6 +10,7 @@ import { relations } from "drizzle-orm";
 
 import { EFFECTIVE_SYNC_STATES, SYNC_CONTROL_STATES } from "@/lib/shared/sync-control";
 import { UPDATE_COMMAND_STATES } from "@/lib/shared/update-command";
+import { ACCOUNT_TOKEN_PURPOSES } from "@/lib/auth/account-token";
 import type { SyncUploadResponse } from "@/lib/shared/canonical";
 import {
   bigint,
@@ -66,9 +67,11 @@ export const users = mysqlTable(
   "users",
   {
     id: id("id").primaryKey(),
-    /** login name chosen at registration; email stays optional */
+    /** login name chosen at registration */
     username: varchar("username", { length: 60 }),
     email: varchar("email", { length: 255 }).notNull(),
+    /** Verification is independent from administrative activation and legacy login eligibility. */
+    emailVerifiedAt: datetime("email_verified_at"),
     passwordHash: varchar("password_hash", { length: 255 }).notNull(),
     fullName: varchar("full_name", { length: 160 }).notNull(),
     /** ตำแหน่ง เช่น พยาบาลวิชาชีพ, เจ้าพนักงานเภสัชกรรม */
@@ -90,6 +93,32 @@ export const users = mysqlTable(
     emailUq: uniqueIndex("users_email_uq").on(t.email),
     usernameUq: uniqueIndex("users_username_uq").on(t.username),
     facilityIdx: index("users_facility_idx").on(t.facilityId, t.isActive),
+  }),
+);
+
+/**
+ * Single-use account action tokens. Only the SHA-256 digest is persisted.
+ * `used_at` is terminal: it means either consumed or superseded by a newer
+ * token for the same user and purpose. Audit history preserves that semantic.
+ */
+export const accountTokens = mysqlTable(
+  "account_tokens",
+  {
+    id: id("id").primaryKey(),
+    userId: id("user_id").notNull(),
+    purpose: mysqlEnum("purpose", ACCOUNT_TOKEN_PURPOSES).notNull(),
+    tokenHash: char("token_hash", { length: 64 }).notNull(),
+    expiresAt: datetime("expires_at").notNull(),
+    usedAt: datetime("used_at"),
+    createdAt,
+  },
+  (t) => ({
+    tokenUq: uniqueIndex("account_tokens_hash_uq").on(t.tokenHash),
+    activePurposeIdx: index("account_tokens_user_purpose_idx").on(
+      t.userId,
+      t.purpose,
+      t.usedAt,
+    ),
   }),
 );
 
