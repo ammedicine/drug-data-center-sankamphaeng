@@ -28,6 +28,10 @@ Migration: `npm run db:generate` → ไฟล์ใน `drizzle/` → `npm run 
 Migration 0015 เพิ่ม `users.email_verified_at` แบบ nullable และ `account_tokens` แบบ additive;
 ความหมาย `used_at` และ transaction contract อยู่ใน `docs/AUTH_RECOVERY.md`.
 
+Migration 0016 เพิ่ม `users.must_change_password BOOLEAN NOT NULL DEFAULT FALSE` แบบ additive
+เพื่อบังคับผู้ใช้ที่ได้รับรหัสผ่านชั่วคราวจากผู้ดูแลไปตั้งรหัสถาวรก่อนใช้งานส่วนอื่น ผู้ใช้เดิมจึง
+ไม่ถูกบังคับย้อนหลัง และการออก/เปลี่ยนรหัสยังหมุน `session_epoch` โดยไม่เก็บ plaintext password.
+
 ## drug_usage — หัวใจของระบบ
 
 ```

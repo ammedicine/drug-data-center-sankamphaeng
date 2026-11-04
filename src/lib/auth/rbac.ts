@@ -55,6 +55,13 @@ export class UnauthorizedError extends Error {
   }
 }
 
+export class PasswordChangeRequiredError extends ForbiddenError {
+  constructor(message = "ต้องเปลี่ยนรหัสผ่านก่อนใช้งานระบบ") {
+    super(message);
+    this.name = "PasswordChangeRequiredError";
+  }
+}
+
 export function isSuperAdmin(user: SessionUser): boolean {
   return user.role === "SUPER_ADMIN";
 }
@@ -126,11 +133,28 @@ export async function requireUser(): Promise<SessionUser> {
 
   const check = await checkSessionStillValid(session);
   if (!check.valid) redirect("/login?reason=session-ended");
+  if (check.current?.mustChangePassword) redirect("/change-password");
 
   return {
     ...session,
     role: (check.current?.role ?? session.role) as SessionUser["role"],
     facilityId: check.current?.facilityId ?? session.facilityId,
+  };
+}
+
+/** Dedicated guard for the only application page available during forced change. */
+export async function requirePasswordChangeUser(): Promise<SessionUser> {
+  const session = await getSession();
+  if (!session) redirect("/login");
+
+  const check = await checkSessionStillValid(session);
+  if (!check.valid) redirect("/login?reason=session-ended");
+  if (!check.current?.mustChangePassword) redirect("/dashboard");
+
+  return {
+    ...session,
+    role: (check.current.role ?? session.role) as SessionUser["role"],
+    facilityId: check.current.facilityId ?? session.facilityId,
   };
 }
 
@@ -154,6 +178,7 @@ export async function requireApiUser(): Promise<SessionUser> {
 
   const check = await checkSessionStillValid(session);
   if (!check.valid) throw new UnauthorizedError("เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่");
+  if (check.current?.mustChangePassword) throw new PasswordChangeRequiredError();
 
   return {
     ...session,

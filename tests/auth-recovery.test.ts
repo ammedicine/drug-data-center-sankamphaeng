@@ -206,10 +206,15 @@ describe("auth recovery primitives", () => {
     expect(toggleUserAction).not.toContain("emailVerifiedAt");
   });
 
-  it("keeps the scoped administrative password-reset contract intact", () => {
-    const source = readFileSync("src/app/(app)/admin/actions.ts", "utf8");
-    expect(source).toContain("canManageUsers(actor)");
-    expect(source).toContain('action: "USER_PASSWORD_RESET"');
-    expect(source).toContain("sessionEpoch: Date.now() % 1_000_000");
+  it("replaces admin-chosen resets with scoped system-generated temporary credentials", () => {
+    const actions = readFileSync("src/app/(app)/admin/actions.ts", "utf8");
+    const service = readFileSync("src/lib/services/admin-temporary-password.ts", "utf8");
+    const updateStart = actions.indexOf("export async function updateUserAction");
+    const updateEnd = actions.indexOf("export async function issueTemporaryPasswordAction");
+    expect(actions).toContain("adminTemporaryPasswordService.issue");
+    expect(actions.slice(updateStart, updateEnd)).not.toContain('formData.get("password")');
+    expect(service).toContain('action: "USER_TEMP_PASSWORD_ISSUED"');
+    expect(service).toContain("current.sessionEpoch + 1");
+    expect(service).toContain('actor.role === "FACILITY_ADMIN"');
   });
 });

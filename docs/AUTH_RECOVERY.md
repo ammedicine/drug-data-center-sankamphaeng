@@ -2,6 +2,24 @@
 
 This document defines the local-first account verification and password recovery contract. It supplements `PROJECT_SPEC.md` and the shared security/database documentation; it does not change facility isolation, administrative approval, or login eligibility.
 
+## Production recovery policy
+
+The primary Production recovery path is administrator-assisted temporary password issuance. An
+authorized administrator asks the server to generate a cryptographically random temporary password;
+the administrator cannot choose it. The plaintext is returned once for handoff to the user. Only its
+bcrypt hash is persisted, and neither plaintext nor hash is written to audit metadata or logs.
+
+Migration `0016_admin_temporary_password` additively introduces
+`users.must_change_password BOOLEAN NOT NULL DEFAULT FALSE`, so existing users are unaffected.
+Issuance atomically replaces the password hash, sets this flag, increments `session_epoch`, and writes
+`USER_TEMP_PASSWORD_ISSUED`. The normal authenticated guard then permits only
+`/change-password`; application pages and APIs remain unavailable until the user sets a permanent
+password. Successful replacement atomically clears the flag, increments `session_epoch` again, writes
+`USER_PASSWORD_CHANGED`, clears the current session, and requires a fresh login.
+
+`SUPER_ADMIN` may assist another account. `FACILITY_ADMIN` is limited to eligible accounts in
+the same server-derived facility scope. Self-targeting and cross-facility targeting fail closed.
+
 ## Persistence
 
 Migration `0015_auth_recovery` is additive. It adds nullable `users.email_verified_at` and an `account_tokens` table with only `id`, `user_id`, `purpose`, `token_hash`, `expires_at`, `used_at`, and `created_at`.
@@ -28,6 +46,15 @@ Delivery is provider-neutral. `deliverAccountAction()` selects the transport fro
 
 Real secret values belong only in the ignored Local `.env.local` or a separately approved Production secret store. `.env.example` contains names/placeholders only.
 
+Email verification and token-based password recovery remain implemented. They are not the primary
+Production password-recovery path until a separately approved Production Resend key and verified
+sender/domain support unrestricted delivery. The public forgot-password page therefore directs users
+to contact an administrator for a temporary password; this does not remove the provider-neutral email
+implementation or its tests.
+
 ## Compatibility and safety
 
-Existing users, including the bootstrap/development account, may continue to log in when `email_verified_at` is null. Administrative password reset retains its existing RBAC and facility-scope behavior. Recovery responses do not reveal whether an account exists. Rate limiting applies to issue and consume paths.
+Existing users, including the bootstrap/development account, may continue to log in when
+`email_verified_at` is null and `must_change_password` is false. Administrator-assisted recovery uses
+the same server-side RBAC and facility isolation as user management. Recovery responses do not reveal
+whether an account exists. Rate limiting applies to email issue and consume paths.

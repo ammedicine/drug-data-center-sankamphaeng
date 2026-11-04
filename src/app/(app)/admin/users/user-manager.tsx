@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useMemo, useState } from "react";
-import { Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Copy, KeyRound, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import { useFormStatus } from "react-dom";
 
 import {
@@ -20,6 +20,7 @@ import {
 import {
   createUserAction,
   deleteUserAction,
+  issueTemporaryPasswordAction,
   toggleUserAction,
   updateUserAction,
   type ActionState,
@@ -39,6 +40,7 @@ export interface ManagedUser {
   approvedAt: string | null;
   createdAt: string;
   lastLoginAt: string | null;
+  mustChangePassword: boolean;
 }
 
 export interface FacilityOption {
@@ -256,12 +258,6 @@ function EditUserModal({
           facilities={facilities}
           allowDistrictRoles={allowDistrictRoles}
         />
-        <Field
-          label="ตั้งรหัสผ่านใหม่ (เว้นว่างหากไม่เปลี่ยน)"
-          hint="อย่างน้อย 10 ตัว มีตัวอักษรและตัวเลข · ผู้ใช้จะถูกบังคับให้เข้าสู่ระบบใหม่"
-        >
-          <input name="password" type="password" autoComplete="new-password" className={inputClass} />
-        </Field>
         <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
           <SubmitButton label="บันทึกการแก้ไข" size="md" />
           <Button variant="secondary" onClick={onClose}>
@@ -269,6 +265,74 @@ function EditUserModal({
           </Button>
         </div>
       </form>
+    </Modal>
+  );
+}
+
+function TemporaryPasswordModal({
+  user,
+  onClose,
+}: {
+  user: ManagedUser;
+  onClose: () => void;
+}) {
+  const [state, action] = useActionState<ActionState, FormData>(
+    issueTemporaryPasswordAction,
+    {},
+  );
+  const [copied, setCopied] = useState(false);
+
+  return (
+    <Modal
+      title={`ออกรหัสผ่านชั่วคราว · ${user.fullName}`}
+      description="รหัสผ่านเดิมและเซสชันเดิมจะใช้งานไม่ได้ทันที"
+      onClose={onClose}
+    >
+      {state.temporaryPassword ? (
+        <div className="space-y-4">
+          <Callout tone="warn">
+            กรุณาแจ้งรหัสผ่านนี้ให้ผู้ใช้ผ่านช่องทางที่เหมาะสม รหัสนี้จะแสดงเพียงครั้งเดียว
+            และผู้ใช้จะถูกบังคับให้ตั้งรหัสผ่านใหม่หลังเข้าสู่ระบบ
+          </Callout>
+          <div>
+            <span className="mb-1 block text-xs font-medium text-muted">รหัสผ่านชั่วคราว</span>
+            <div className="flex items-center gap-2 rounded-[8px] border border-line bg-raised p-3">
+              <code className="min-w-0 flex-1 select-all break-all text-base font-semibold text-ink">
+                {state.temporaryPassword}
+              </code>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                icon={Copy}
+                onClick={async () => {
+                  await navigator.clipboard.writeText(state.temporaryPassword!);
+                  setCopied(true);
+                }}
+              >
+                {copied ? "คัดลอกแล้ว" : "คัดลอก"}
+              </Button>
+            </div>
+          </div>
+          <Button type="button" onClick={onClose} className="w-full">
+            ปิดหน้าต่าง
+          </Button>
+        </div>
+      ) : (
+        <form action={action} className="space-y-4">
+          <input type="hidden" name="userId" value={user.id} />
+          <Notice state={state} />
+          <Callout tone="warn">
+            ระบบจะสุ่มรหัสผ่านชั่วคราว เปลี่ยนรหัสผ่านเดิม และยกเลิกเซสชันเดิมของผู้ใช้
+          </Callout>
+          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-4">
+            <SubmitButton label="ออกรหัสผ่านชั่วคราว" size="md" />
+            <Button type="button" variant="secondary" onClick={onClose}>
+              ยกเลิก
+            </Button>
+          </div>
+        </form>
+      )}
     </Modal>
   );
 }
@@ -365,7 +429,7 @@ function ToggleForm({
 }
 
 /**
- * One screen for the whole account lifecycle: approve, edit, reset a password,
+ * One screen for the whole account lifecycle: approve, edit, issue a temporary password,
  * disable and delete. Filtering happens in the browser because a district has
  * at most a few hundred accounts, and an admin looking for one person should
  * not wait for a round trip per keystroke.
@@ -392,6 +456,7 @@ export function UserManager({
   const [facilityFilter, setFacilityFilter] = useState("");
   const [editing, setEditing] = useState<ManagedUser | null>(null);
   const [deleting, setDeleting] = useState<ManagedUser | null>(null);
+  const [issuingPassword, setIssuingPassword] = useState<ManagedUser | null>(null);
   const [creating, setCreating] = useState(false);
 
   const counts = useMemo(
@@ -571,10 +636,17 @@ export function UserManager({
                       {user.facilityName ?? "ทุกสถานบริการ"}
                     </td>
                     <td className="px-4 py-2.5">
-                      <AccountAndEmailStatus
-                        accountStatus={statusOf(user)}
-                        emailVerifiedAt={user.emailVerifiedAt}
-                      />
+                      <div className="flex flex-wrap gap-1.5">
+                        <AccountAndEmailStatus
+                          accountStatus={statusOf(user)}
+                          emailVerifiedAt={user.emailVerifiedAt}
+                        />
+                        {user.mustChangePassword ? (
+                          <span className="whitespace-nowrap rounded-full bg-warn-soft px-2 py-0.5 text-xs font-medium text-warn">
+                            รอเปลี่ยนรหัสผ่าน
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td className="hidden px-4 py-2.5 text-xs text-muted lg:table-cell">
                       {formatDateTime(user.lastLoginAt)}
@@ -586,6 +658,14 @@ export function UserManager({
                             user={user}
                             canApproveRegistration={canApproveRegistration}
                           />
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            icon={KeyRound}
+                            onClick={() => setIssuingPassword(user)}
+                          >
+                            ออกรหัสผ่านชั่วคราว
+                          </Button>
                           <Button
                             variant="secondary"
                             size="sm"
@@ -627,6 +707,12 @@ export function UserManager({
       ) : null}
       {deleting ? (
         <DeleteUserModal user={deleting} onClose={() => setDeleting(null)} />
+      ) : null}
+      {issuingPassword ? (
+        <TemporaryPasswordModal
+          user={issuingPassword}
+          onClose={() => setIssuingPassword(null)}
+        />
       ) : null}
       {creating ? (
         <CreateUserPanel

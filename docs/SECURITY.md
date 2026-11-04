@@ -15,6 +15,8 @@
 | สมัครสมาชิกเองแล้วเห็นข้อมูลทันที | บัญชีที่สมัครเองถูกสร้างเป็น inactive ต้องรออนุมัติ (`approved_at`) |
 | token ยืนยัน/กู้รหัสผ่านรั่วจาก DB | เก็บเฉพาะ SHA-256, แยก purpose, มีอายุ, ใช้ครั้งเดียว และแทน token เดิมแบบ transaction |
 | ใช้หน้าลืมรหัสผ่านไล่หาบัญชี | ตอบข้อความ generic เหมือนกัน และ rate limit ทั้ง issue/consume |
+| ผู้ดูแลกำหนดรหัสถาวรให้ผู้ใช้อื่น | ระบบสร้างรหัสชั่วคราวแบบสุ่มเอง แสดงครั้งเดียว เก็บเฉพาะ bcrypt และบังคับเปลี่ยนก่อนเข้าใช้งาน |
+| รหัสชั่วคราวหรือ session เดิมถูกนำกลับมาใช้ | การออกและการเปลี่ยนรหัสเพิ่ม `session_epoch`; เปลี่ยนสำเร็จแล้วล้าง session และต้อง login ใหม่ |
 | ADMIN แก้ข้อมูลระบบ | `canManageSystem()` เป็น SUPER_ADMIN เท่านั้น ปุ่มถูกซ่อน **และ** server action ปฏิเสธ |
 | ดูข้อมูลนอกหมวดยาที่ได้รับสิทธิ์ | `resolveDrugTypeScope()` ตัดหมวดที่ไม่ได้รับอนุญาตออกเสมอ |
 | ข้อมูลผู้ป่วยรั่วขึ้น cloud | ไม่ดึง/ไม่ส่ง/ไม่เก็บ ชื่อ เลขบัตร ที่อยู่ เบอร์โทร — เก็บเพียง `visit_no` เป็น reference |
@@ -73,6 +75,7 @@ JHCIS password ไม่เคยออกจากเครื่อง Agent �
 | secret ของ Agent | `agent_credentials.secret_enc` | AES-256-GCM (กุญแจจาก env) |
 | enrollment token | `agent_enrollment_tokens.token_hash` | sha256, ใช้ครั้งเดียว |
 | email/reset token | `account_tokens.token_hash` | sha256, purpose-scoped, expiring, `used_at` เป็น terminal marker |
+| รหัสผ่านชั่วคราว | `users.password_hash` | bcrypt เท่านั้น; plaintext แสดงครั้งเดียวและไม่ถูกเก็บ/log/audit |
 | secret ฝั่ง Agent | `agent.config.json` | ไฟล์สิทธิ์ 0600 บนเครื่อง รพ.สต. |
 | JHCIS password | `agent/.env` | ไม่ออกจากเครื่อง ไม่ log ไม่ส่ง API |
 
@@ -81,7 +84,7 @@ JHCIS password ไม่เคยออกจากเครื่อง Agent �
 
 ## 5. สิ่งที่ยังควรทำเพิ่มก่อนขึ้น production เต็มรูปแบบ
 
-- บังคับเปลี่ยนรหัสผ่านครั้งแรก + นโยบายหมดอายุรหัสผ่าน
+- นโยบายหมดอายุรหัสผ่านตามช่วงเวลา (การบังคับเปลี่ยนรหัสชั่วคราวมีแล้วผ่าน `must_change_password`)
 - Rate limit ระดับ cluster (เช่น Upstash/Vercel KV) แทน in-process
 - 2FA สำหรับบัญชี SUPER_ADMIN
 - Log shipping + alert เมื่อ Agent ออฟไลน์เกินเกณฑ์

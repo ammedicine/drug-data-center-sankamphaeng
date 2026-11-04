@@ -49,6 +49,7 @@ export default async function UsersPage() {
     approvedAt: row.approvedAt ? row.approvedAt.toISOString() : null,
     createdAt: row.createdAt.toISOString(),
     lastLoginAt: row.lastLoginAt ? row.lastLoginAt.toISOString() : null,
+    mustChangePassword: row.mustChangePassword,
   }));
 
   const pending = users.filter((row) => !row.isActive && !row.approvedAt).length;
@@ -60,7 +61,7 @@ export default async function UsersPage() {
         title="ผู้ใช้งานระบบ"
         subtitle={
           isSuperAdmin(user)
-            ? "อนุมัติผู้สมัครใหม่ แก้ไขข้อมูล เปลี่ยนบทบาท ตั้งรหัสผ่านใหม่ และลบบัญชี"
+            ? "อนุมัติผู้สมัครใหม่ แก้ไขข้อมูล เปลี่ยนบทบาท ออกรหัสผ่านชั่วคราว และลบบัญชี"
             : "ผู้ใช้ภายในสถานบริการของคุณ (การอนุมัติผู้สมัครใหม่เป็นสิทธิ์ของผู้ดูแลระบบส่วนกลาง)"
         }
       />

@@ -3,7 +3,7 @@ import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE } from "@/lib/auth/session";
 
 /** Paths that require a session. Everything else is public (login, register). */
-const PROTECTED = ["/dashboard", "/reports", "/admin", "/sync"];
+const PROTECTED = ["/dashboard", "/reports", "/admin", "/sync", "/change-password"];
 
 /**
  * The Content-Security-Policy has to be built per request, not declared in

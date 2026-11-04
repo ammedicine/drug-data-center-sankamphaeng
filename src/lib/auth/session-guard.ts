@@ -22,6 +22,7 @@ interface CachedCheck {
   isActive: boolean;
   role: string;
   facilityId: string | null;
+  mustChangePassword: boolean;
   checkedAt: number;
 }
 
@@ -31,7 +32,7 @@ const cache = new Map<string, CachedCheck>();
 export interface SessionCheck {
   valid: boolean;
   /** the account as the database currently sees it */
-  current?: { role: string; facilityId: string | null };
+  current?: { role: string; facilityId: string | null; mustChangePassword: boolean };
 }
 
 export async function checkSessionStillValid(session: SessionUser): Promise<SessionCheck> {
@@ -45,7 +46,14 @@ export async function checkSessionStillValid(session: SessionUser): Promise<Sess
   if (!fresh.isActive) return { valid: false };
   if (fresh.epoch !== session.epoch) return { valid: false };
 
-  return { valid: true, current: { role: fresh.role, facilityId: fresh.facilityId } };
+  return {
+    valid: true,
+    current: {
+      role: fresh.role,
+      facilityId: fresh.facilityId,
+      mustChangePassword: fresh.mustChangePassword,
+    },
+  };
 }
 
 async function load(userId: string): Promise<CachedCheck | null> {
@@ -55,6 +63,7 @@ async function load(userId: string): Promise<CachedCheck | null> {
       isActive: users.isActive,
       role: users.role,
       facilityId: users.facilityId,
+      mustChangePassword: users.mustChangePassword,
     })
     .from(users)
     .where(eq(users.id, userId))

@@ -84,6 +84,8 @@ export const users = mysqlTable(
     approvedAt: datetime("approved_at"),
     approvedByUserId: id("approved_by_user_id"),
     lastLoginAt: datetime("last_login_at"),
+    /** temporary admin-issued credentials cannot enter the application until replaced */
+    mustChangePassword: boolean("must_change_password").notNull().default(false),
     /** bumped on password change / forced logout: invalidates issued sessions */
     sessionEpoch: int("session_epoch").notNull().default(1),
     createdAt,

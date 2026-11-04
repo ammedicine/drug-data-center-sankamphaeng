@@ -81,6 +81,7 @@ export interface UserListRow {
   approvedAt: Date | null;
   createdAt: Date;
   lastLoginAt: Date | null;
+  mustChangePassword: boolean;
 }
 
 export async function listUsers(scopeIds: string[] | null): Promise<UserListRow[]> {
@@ -99,6 +100,7 @@ export async function listUsers(scopeIds: string[] | null): Promise<UserListRow[
       approvedAt: users.approvedAt,
       createdAt: users.createdAt,
       lastLoginAt: users.lastLoginAt,
+      mustChangePassword: users.mustChangePassword,
     })
     .from(users)
     .leftJoin(facilities, eq(facilities.id, users.facilityId))

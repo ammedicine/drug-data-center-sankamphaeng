@@ -63,6 +63,7 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
       passwordHash: users.passwordHash,
       isActive: users.isActive,
       sessionEpoch: users.sessionEpoch,
+      mustChangePassword: users.mustChangePassword,
     })
     .from(users)
     .where(or(eq(users.username, identifier), eq(users.email, identifier)))
@@ -121,7 +122,7 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
     ip,
   });
 
-  redirect("/dashboard");
+  redirect(user.mustChangePassword ? "/change-password" : "/dashboard");
 }
 
 export async function logoutAction(): Promise<void> {

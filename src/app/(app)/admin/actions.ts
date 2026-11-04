@@ -45,6 +45,10 @@ import {
 import { newId } from "@/lib/ids";
 import { clientIp, writeAudit } from "@/lib/services/audit";
 import {
+  AdminTemporaryPasswordError,
+  adminTemporaryPasswordService,
+} from "@/lib/services/admin-temporary-password";
+import {
   cancelUpdateCommand,
   NoInstallableReleaseError,
   requestAgentUpdates,
@@ -57,6 +61,8 @@ export interface ActionState {
   /** shown once after creating an agent - the operator must copy it */
   enrollmentToken?: string;
   enrollmentExpiresAt?: string;
+  /** shown once after an authorized administrator issues it */
+  temporaryPassword?: string;
 }
 
 function fail(message: string): ActionState {
@@ -541,7 +547,7 @@ async function loadManageableUser(
   return { ok: true, target } as const;
 }
 
-/** Edits an existing account, optionally setting a new password. */
+/** Edits account profile and scope; credentials use the dedicated temporary-password flow. */
 export async function updateUserAction(
   _prev: ActionState,
   formData: FormData,
@@ -564,7 +570,6 @@ export async function updateUserAction(
     .toLowerCase();
   const role = String(formData.get("role") ?? target.role);
   const facilityId = String(formData.get("facilityId") ?? "") || null;
-  const password = String(formData.get("password") ?? "");
 
   if (!fullName) return fail("กรุณากรอกชื่อ-นามสกุล");
   if (!email) return fail("กรุณากรอกอีเมล");
@@ -588,13 +593,6 @@ export async function updateUserAction(
     if (Number(remaining) <= 1) return fail("ต้องมีผู้ดูแลระบบส่วนกลางอย่างน้อย 1 คน");
   }
 
-  let passwordHash: string | undefined;
-  if (password) {
-    const weak = validatePasswordStrength(password);
-    if (weak) return fail(weak);
-    passwordHash = await hashPassword(password);
-  }
-
   try {
     await db
       .update(users)
@@ -605,10 +603,6 @@ export async function updateUserAction(
         username: username || null,
         role: role as "SUPER_ADMIN" | "ADMIN" | "FACILITY_ADMIN" | "USER",
         facilityId: districtWide ? null : facilityId,
-        ...(passwordHash
-          ? // a new password must invalidate sessions issued with the old one
-            { passwordHash, sessionEpoch: Date.now() % 1_000_000 }
-          : {}),
       })
       .where(eq(users.id, userId));
   } catch {
@@ -627,25 +621,34 @@ export async function updateUserAction(
     ip,
     metadata: { email, role, renamed: fullName !== target.fullName },
   });
-  if (passwordHash) {
-    await writeAudit({
-      actorType: "USER",
-      actorId: actor.userId,
-      actorLabel: actor.email,
-      action: "USER_PASSWORD_RESET",
-      resource: "user",
-      resourceId: userId,
-      facilityId: districtWide ? null : facilityId,
-      ip,
-    });
-  }
-
   revalidatePath("/admin/users");
-  return {
-    success: passwordHash
-      ? `บันทึกข้อมูล ${fullName} และตั้งรหัสผ่านใหม่แล้ว (ผู้ใช้ต้องเข้าสู่ระบบใหม่)`
-      : `บันทึกข้อมูล ${fullName} เรียบร้อย`,
-  };
+  return { success: `บันทึกข้อมูล ${fullName} เรียบร้อย` };
+}
+
+/** Issues a system-generated transitional credential and returns it once. */
+export async function issueTemporaryPasswordAction(
+  _prev: ActionState,
+  formData: FormData,
+): Promise<ActionState> {
+  const actor = await requireApiUser();
+  const targetUserId = String(formData.get("userId") ?? "");
+  if (!targetUserId) return fail("ไม่พบผู้ใช้");
+
+  try {
+    const result = await adminTemporaryPasswordService.issue({
+      actorUserId: actor.userId,
+      targetUserId,
+      ip: clientIp(await headers()),
+    });
+    revalidatePath("/admin/users");
+    return {
+      success: "ออกรหัสผ่านชั่วคราวแล้ว",
+      temporaryPassword: result.temporaryPassword,
+    };
+  } catch (error) {
+    if (error instanceof AdminTemporaryPasswordError) return fail(error.message);
+    throw error;
+  }
 }
 
 /** Removes an account for good. Requires typing the username to confirm. */
