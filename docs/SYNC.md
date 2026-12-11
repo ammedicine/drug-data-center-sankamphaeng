@@ -129,6 +129,32 @@ agent/data/queue/normal-sync-recovery.json         identity/phase ของ norm
   ถ้าหลักฐานไม่ตรงต้องหยุด ไม่เดา batch/identity ใหม่
 - normal recovery ไม่ใช้ historical pause exception และ historical backfill ไม่ใช้ normal manifest
 
+### Purge และการซิงก์ใหม่ด้วยคำสั่งผู้ใช้ (Phase 1)
+
+- Web purge ต้องเป็น SUPER_ADMIN และยืนยันรหัสสถานบริการ การลบ `drug_usage` ทำจริงใน TiDB
+  เฉพาะ facility และช่วงวันที่รับบริการ (inclusive) โดยไม่มีสำเนาหรือ staging ของข้อมูลการจ่ายยา.
+  Transaction เดียวกันปิดสิทธิ์ batch เดิมที่ช่วงทับกัน (รวม batch ที่ไม่ทราบขอบเขต),
+  ปิด batch ที่ยังเปิดด้วย ABORTED, ถอย watermark ของ Agents ใน facility ตามช่วง และเขียน audit.
+  Batch ที่จบแล้วคง status/counters ทางประวัติศาสตร์ไว้ และรับ `invalidated_reason`. Receipts,
+  rejects, drug master, credentials, enrollment และ audit เดิมคงอยู่. Purge ถูกปฏิเสธหากมี
+  historical request ที่ยังเปิดใน facility. คำขอ purge เดิมใช้ ID เดิมและจะไม่ลบซ้ำหลังมีข้อมูลใหม่
+- Start, upload (ทั้งแบบมีและไม่มี receipt) และ complete ของ batch ที่ถูกปิดสิทธิ์ถูกปฏิเสธ.
+  Cached receipt เดิมไม่ใส่ข้อมูลกลับหลัง purge และไม่ถูกใช้ตอบว่าสำเร็จสำหรับ batch นั้น.
+  ล้างช่วงเดิมซ้ำด้วยคำขอใหม่ได้แม้ rows เป็นศูนย์ เพื่อปิดสิทธิ์ batch ที่ยังค้างจากการล้างแบบเดิม.
+  การซิงก์ใหม่ที่ได้รับอนุญาตยังอ่านและส่งข้อมูลใหม่จากต้นทางได้ตาม policy/pause เดิม
+- Web manual sync ส่ง batch reference แบบคงที่ผ่าน heartbeat และไม่หมดอายุเพียงเพราะ Agent
+  offline. คำสั่งเดิมที่ยังค้างและมีช่วงเดิมใช้ reference เดิม. คำสั่งจะถูกเคลียร์เมื่อ batch ที่ตรงกัน
+  complete หรือถูก purge invalidate. Tray “ซิงก์เดี๋ยวนี้” ใช้ช่วง incremental ที่คำนวณตามปกติ
+  สำหรับไม่มีวันระบุ; CLI สามารถระบุทั้ง `--from` และ `--to` เพื่อซิงก์ช่วงที่ต้องการโดยตรง
+- เมื่อ explicit manual ต้องเริ่มรอบใหม่ Agent แยก manifest เก่าไว้ใน
+  `queue/deferred-normal-recovery/` และส่งเฉพาะคิวของ batch ที่กำลังทำ. จะขอ supersede งานเก่า
+  แม้ช่วงใหม่แคบกว่าหรือไม่ทับช่วงเดิม. Central ตรวจ Agent, facility และ historical context
+  ก่อนปิดสิทธิ์รอบเดิม. Agent ล้าง manifest/queue/receipts เก่าเฉพาะเมื่อช่วงใหม่ครอบคลุมช่วงเดิม
+  ทั้งหมด, Central complete สำเร็จ, reconciliation ผ่าน และ local watermark บันทึกแล้ว.
+  งานที่ยังไม่ครอบคลุมจะพักไว้และไม่ถูกเลือกโดย scheduled sync หรือ Retry.
+  หากต้องการล้างงานที่พักไว้ ให้สั่ง manual ที่ครอบคลุมช่วงเดิมและรอ verified completion.
+  ไฟล์คลุมเครือ, quarantine และ historical context จะถูกเก็บไว้
+
 ### 4.1 ผู้ผลิต/ผู้บริโภค + คิวมีขอบเขต (2026-09-06)
 
 เดิมเป็นสองขั้นเรียงกัน: อ่าน JHCIS จนครบ **แล้วค่อย** เริ่มส่ง แปลว่าไม่มีอะไรถึงศูนย์กลาง

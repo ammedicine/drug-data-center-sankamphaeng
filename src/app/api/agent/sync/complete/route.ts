@@ -9,6 +9,7 @@ import { syncBatches } from "@/lib/db/schema";
 import { writeAudit } from "@/lib/services/audit";
 import { completeBatch } from "@/lib/services/sync";
 import { globalSyncBackfillService } from "@/lib/services/global-sync-backfill";
+import { assertBatchValid } from "@/lib/services/sync-invalidation";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,12 +47,13 @@ export const POST = withAgent(schema, async ({ agent, body }) => {
   // one number that decides what an agent may skip in future.
   if (!body.historicalBackfill) await assertAgentSyncAllowed(agent.agentId);
   const [batch] = await db
-    .select({ id: syncBatches.id, status: syncBatches.status })
+    .select({ id: syncBatches.id, invalidatedReason: syncBatches.invalidatedReason })
     .from(syncBatches)
     .where(and(eq(syncBatches.agentId, agent.agentId), eq(syncBatches.batchRef, body.batchRef)))
     .limit(1);
 
   if (!batch) return apiError(404, "BATCH_NOT_FOUND", "Sync batch was not started");
+  assertBatchValid(batch);
 
   const historical = body.historicalBackfill;
   if (historical) {

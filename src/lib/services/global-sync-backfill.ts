@@ -12,6 +12,7 @@ import {
 import { newId } from "@/lib/ids";
 import { parseCapabilities } from "@/lib/shared/agent-build";
 import type { AuthenticatedAgent } from "@/lib/agent-auth/verify";
+import { assertBatchValid, lockSyncFacility } from "./sync-invalidation";
 import {
   GLOBAL_SYNC_START_DATE_POLICY_KEY,
   parseGlobalSyncStartDatePolicy,
@@ -357,6 +358,9 @@ const drizzleBackfillStore: GlobalSyncBackfillServiceStore = {
     return db.transaction(async (tx) => {
       const now = input.now ?? new Date();
       const policy = await readLockedPolicy(tx);
+      const [target] = await tx.select({ facilityId: agents.facilityId })
+        .from(agents).where(eq(agents.id, input.agentId)).limit(1);
+      if (target) await lockSyncFacility(tx, target.facilityId);
       const [[actor], [agent], open, activeBatches] = await Promise.all([
         tx
           .select({ id: users.id, role: users.role, isActive: users.isActive })
@@ -377,6 +381,7 @@ const drizzleBackfillStore: GlobalSyncBackfillServiceStore = {
             queueTelemetryAt: agents.queueTelemetryAt,
             lastSyncAt: agents.lastSyncAt,
             syncRequestedAt: agents.syncRequestedAt,
+            manualSyncBatchRef: agents.manualSyncBatchRef,
             syncRequestedFrom: agents.syncRequestedFrom,
             syncRequestedTo: agents.syncRequestedTo,
           })
@@ -439,7 +444,7 @@ const drizzleBackfillStore: GlobalSyncBackfillServiceStore = {
         hasOpenRequest: open.length > 0,
         hasActiveBatch: activeBatches.length > 0,
         hasManualRequest: Boolean(
-          agent.syncRequestedFrom ||
+          agent.manualSyncBatchRef || agent.syncRequestedFrom ||
           agent.syncRequestedTo ||
           (agent.syncRequestedAt &&
             (!agent.lastSyncAt ||
@@ -715,6 +720,7 @@ const drizzleBackfillStore: GlobalSyncBackfillServiceStore = {
     await db.transaction(async (tx) => {
       const now = input.now ?? new Date();
       const policy = await readLockedPolicy(tx);
+      await lockSyncFacility(tx, input.agent.facilityId);
       const [row] = await tx
         .select()
         .from(globalSyncBackfillRequests)
@@ -728,11 +734,9 @@ const drizzleBackfillStore: GlobalSyncBackfillServiceStore = {
         );
       assertIdentity(row, input);
       assertCurrentPlan(policy, row);
-      if (row.status === "COMPLETED") return;
-      assertBackfillTransition(row.status, "COMPLETED");
       const [batch] = row.linkedBatchId
         ? await tx
-            .select({ id: syncBatches.id, batchRef: syncBatches.batchRef })
+            .select({ id: syncBatches.id, batchRef: syncBatches.batchRef, invalidatedReason: syncBatches.invalidatedReason })
             .from(syncBatches)
             .where(eq(syncBatches.id, row.linkedBatchId))
             .limit(1)
@@ -742,6 +746,9 @@ const drizzleBackfillStore: GlobalSyncBackfillServiceStore = {
           "BATCH_CONFLICT",
           "Historical batch does not match request",
         );
+      assertBatchValid(batch);
+      if (row.status === "COMPLETED") return;
+      assertBackfillTransition(row.status, "COMPLETED");
       await tx
         .update(syncBatches)
         .set({

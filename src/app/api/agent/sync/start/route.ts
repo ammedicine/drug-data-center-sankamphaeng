@@ -28,6 +28,10 @@ const schema = z.object({
   rangeTo: isoDate.nullable(),
   pcucode: z.string().min(1).max(5),
   recordsRead: z.number().int().min(0).default(0),
+  supersedesBatchRef: z.string().regex(/^[A-Za-z0-9_-]{5,40}$/).optional(),
+  checkOnly: z.literal(true).optional(),
+  resumeExisting: z.boolean().optional(),
+  orphanSourceBatchRefs: z.array(z.string().regex(/^[A-Za-z0-9_-]{5,40}$/)).max(1000).optional(),
   historicalBackfill: historicalBackfillSchema.optional(),
 });
 
@@ -42,7 +46,7 @@ export const POST = withAgent(schema, async ({ agent, body }) => {
   // trusting the agent to have stopped asking.
   if (!body.historicalBackfill) await assertAgentSyncAllowed(agent.agentId);
   assertPcucodeMatches(agent, body.pcucode);
-  await assertCurrentGlobalSyncStartDateRangeAllowed({
+  if (!body.checkOnly) await assertCurrentGlobalSyncStartDateRangeAllowed({
     rangeFrom: body.rangeFrom,
     rangeTo: body.rangeTo,
   });
@@ -50,12 +54,12 @@ export const POST = withAgent(schema, async ({ agent, body }) => {
   const historical = body.historicalBackfill;
   if (
     historical &&
-    (body.mode !== "MANUAL_RANGE" ||
+    (body.checkOnly || body.supersedesBatchRef || body.orphanSourceBatchRefs || body.mode !== "MANUAL_RANGE" ||
       historical.batchRef !== body.batchRef ||
       historical.from !== body.rangeFrom ||
       historical.to !== body.rangeTo)
   ) throw new Error("Historical backfill context must match the MANUAL_RANGE request");
-  const { batchId, resumed } = historical
+  const result = historical
     ? await globalSyncBackfillService.start({
         agent,
         requestId: historical.requestId,
@@ -72,7 +76,12 @@ export const POST = withAgent(schema, async ({ agent, body }) => {
         rangeFrom: body.rangeFrom,
         rangeTo: body.rangeTo,
         recordsRead: body.recordsRead,
+        supersedesBatchRef: body.supersedesBatchRef,
+        checkOnly: body.checkOnly,
+        resumeExisting: body.resumeExisting,
+        orphanSourceBatchRefs: body.orphanSourceBatchRefs,
       });
+  const { batchId, resumed } = result;
 
   if (!resumed && !historical) {
     await writeAudit({
@@ -83,9 +92,10 @@ export const POST = withAgent(schema, async ({ agent, body }) => {
       resource: "sync_batch",
       resourceId: batchId,
       facilityId: agent.facilityId,
-      metadata: { batchRef: body.batchRef, mode: body.mode, from: body.rangeFrom, to: body.rangeTo },
+      metadata: { batchRef: body.batchRef, mode: body.mode, from: body.rangeFrom, to: body.rangeTo,
+        ...(body.supersedesBatchRef ? { supersedesBatchRef: body.supersedesBatchRef } : {}) },
     });
   }
 
-  return NextResponse.json({ batchId, resumed, uploadChunkSize: UPLOAD_CHUNK_SIZE });
+  return NextResponse.json({ ...result, checkedOnly: body.checkOnly, uploadChunkSize: UPLOAD_CHUNK_SIZE });
 });

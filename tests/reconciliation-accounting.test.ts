@@ -15,11 +15,13 @@
  * when no local MySQL is available.
  */
 import { createServer, type Server } from "node:http";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import mysql from "mysql2/promise";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { OfflineQueue } from "../agent/src/queue/queue";
+import { NormalSyncRecoveryStore } from "../agent/src/recovery";
 
 import {
   ELIGIBLE_SOURCE_ROW_SQL,
@@ -35,6 +37,7 @@ let available = false;
 let workDir: string;
 let server: Server;
 let baseUrl = "";
+let acknowledgeSupersession = false;
 
 /** What the mock centre was asked to do, in order. */
 const calls = {
@@ -157,6 +160,9 @@ beforeAll(async () => {
           batchRef: String(parsed.batchRef), from: String(parsed.rangeFrom),
           to: String(parsed.rangeTo), recordsRead: Number(parsed.recordsRead),
         });
+        if (acknowledgeSupersession && parsed.supersedesBatchRef) {
+          payload.supersededBatchRef = parsed.supersedesBatchRef;
+        }
       } else if (path.endsWith("/sync/complete")) {
         calls.completes.push({
           batchRef: String(parsed.batchRef), status: String(parsed.status),
@@ -419,6 +425,95 @@ describe("after the centre's data for a สถานบริการ is delibe
     expect(credential.expectedPcucode).toBe(PCUCODE);
   }, 180_000);
 });
+
+it("uses one fresh manual batch across a restart and cleans superseded artifacts only after verified success", async () => {
+  expect(available).toBe(true);
+  reset("2024-03-01");
+  calls.auditMonths = [{ month: "2024-03", rows: 1 }];
+  const queue = new OfflineQueue(workDir);
+  const store = new NormalSyncRecoveryStore(workDir);
+  const oldRef = "SYNC-STALE-0427";
+  const newerRef = "WEB-MANUAL-0427";
+  const unrelatedRef = "SYNC-UNRELATED";
+  const from = "2024-03-01";
+  const to = "2024-03-31";
+  const old = {
+    batchRef: oldRef, pcucode: PCUCODE, sourceVersion: null,
+    records: [{ visitNo: 3, drugCode: "D001", drugName: "Older snapshot", drugType: "01",
+      quantity: 4, unit: null, unitCode: null, clinic: null, usageDate: "2024-03-10" }],
+  };
+  store.save({
+    schemaVersion: 1, intent: "NORMAL", batchRef: oldRef, mode: "INCREMENTAL",
+    rangeFrom: from, rangeTo: to, pcucode: PCUCODE, sourceVersion: null,
+    recordsRead: 2, recordsSent: 2, verifiedThrough: to, phase: "UPLOADING", createdAt: new Date().toISOString(),
+  });
+  queue.enqueue({ ...old, sequence: 1 });
+  queue.ack(queue.list().find((item) => item.batchRef === oldRef)!);
+  queue.enqueue({ ...old, sequence: 2 });
+  const unrelated = queue.enqueue({ ...old, batchRef: unrelatedRef, sequence: 1 });
+  const receipt = resolve(workDir, "queue", "receipts", `${oldRef}__000001.json`);
+  const manual = { mode: "MANUAL_RANGE" as const, from, to, explicitManual: true, manualBatchRef: newerRef };
+  try {
+    await expect((await runner()).run(manual)).rejects.toThrow("did not confirm supersession");
+    expect(calls.uploads).toBe(0);
+    expect(existsSync(receipt)).toBe(true);
+    expect(store.deferred()[0]?.batchRef).toBe(oldRef);
+    acknowledgeSupersession = true;
+    expect(await (await runner()).run(manual)).toMatchObject({ batchRef: newerRef, pendingChunks: 0, accepted: 1 });
+    expect(calls.starts.map((call) => call.batchRef)).toEqual([newerRef, newerRef]);
+    expect(calls.completes.at(-1)).toMatchObject({ batchRef: newerRef, status: "COMPLETED" });
+    expect(existsSync(receipt)).toBe(false);
+    expect(store.load()).toBeNull();
+    expect(store.deferred()).toEqual([]);
+    expect(existsSync(unrelated)).toBe(true);
+  } finally {
+    acknowledgeSupersession = false;
+    rmSync(unrelated, { force: true });
+  }
+}, 30_000);
+
+it("replaces a wider stale batch with an exact narrow request and keeps parked rows out of scheduled and retry uploads", async () => {
+  expect(available).toBe(true);
+  reset("2024-02-20");
+  calls.auditMonths = [{ month: "2024-03", rows: 1 }];
+  const queue = new OfflineQueue(workDir);
+  const store = new NormalSyncRecoveryStore(workDir);
+  const oldRef = "SYNC-WIDER-001";
+  const latest = "WEB-NARROW-001";
+  store.save({
+    schemaVersion: 1, intent: "NORMAL", batchRef: oldRef, mode: "INCREMENTAL",
+    rangeFrom: "2024-02-01", rangeTo: "2024-03-31", pcucode: PCUCODE, sourceVersion: null,
+    recordsRead: 1, recordsSent: 1, verifiedThrough: "2024-03-31", phase: "UPLOADING",
+    createdAt: new Date().toISOString(),
+  });
+  const pending = queue.enqueue({
+    batchRef: oldRef, sequence: 1, pcucode: PCUCODE, sourceVersion: null,
+    records: [{ visitNo: 1, drugCode: "D001", drugName: "Parked fixture", drugType: "01",
+      quantity: 10, unit: null, unitCode: null, clinic: null, usageDate: "2024-02-15" }],
+  });
+  const before = readFileSync(pending);
+  acknowledgeSupersession = true;
+  try {
+    const result = await (await runner()).run({
+      mode: "MANUAL_RANGE", from: "2024-03-10", to: "2024-03-10",
+      explicitManual: true, manualBatchRef: latest,
+    });
+    expect(result).toMatchObject({ batchRef: latest, rangeFrom: "2024-03-10", rangeTo: "2024-03-10", accepted: 1 });
+    expect(store.load()).toBeNull();
+    expect(store.heldBatchRefs()).toEqual(new Set([oldRef]));
+    expect(readFileSync(pending)).toEqual(before);
+    expect(await (await runner()).flushQueue()).toEqual({ accepted: 0, rejected: 0, remaining: 0 });
+    const scheduled = await (await runner()).run({
+      mode: "INCREMENTAL", to: "2024-03-31", skipMatchingMonths: false,
+    });
+    expect(scheduled.batchRef).not.toBe(oldRef);
+    expect(readFileSync(pending)).toEqual(before);
+    expect(calls.uploadedDates).not.toContain("2024-02-15");
+    expect(calls.starts.every(({ batchRef }) => batchRef !== oldRef)).toBe(true);
+  } finally {
+    acknowledgeSupersession = false;
+  }
+}, 30_000);
 
 describe("ELIGIBLE_SOURCE_ROW_SQL", () => {
   it("is the negation of the ineligible rule", () => {

@@ -25,6 +25,7 @@ export const GET = withAgent(z.object({}).optional(), async ({ agent }) => {
     uploadChunkSize: UPLOAD_CHUNK_SIZE,
     disabled: agent.disabled,
     syncRequested: agent.syncRequested,
+    safeSyncRecovery: true,
     verifyRequested: agent.verifyRequested,
     // Same instruction as the heartbeat carries. An agent that polls config
     // instead of heartbeating must not be able to miss a pause.

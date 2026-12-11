@@ -120,6 +120,13 @@
       "when": 1793757550575,
       "tag": "0016_admin_temporary_password",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "5",
+      "when": 1796950794641,
+      "tag": "0017_purge_sync_recovery",
+      "breakpoints": true
     }
   ]
 }

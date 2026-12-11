@@ -37,6 +37,7 @@ interface AcknowledgedChunkReceipt {
   chunkRef: string;
   payloadSha256: string;
   records: number;
+  rejected?: number;
   acknowledgedAt: string;
 }
 
@@ -212,10 +213,11 @@ export class OfflineQueue {
       .filter((chunk): chunk is QueuedChunk => chunk !== null);
   }
 
-  count(status: ChunkStatus = "PENDING"): number {
+  count(status: ChunkStatus = "PENDING", batchRef?: string): number {
     const dir = status === "PENDING" ? this.pendingDir() : this.failedDir();
     if (!existsSync(dir)) return 0;
-    return readdirSync(dir).filter((name) => name.endsWith(".json")).length;
+    return readdirSync(dir).filter((name) => name.endsWith(".json") &&
+      (!batchRef || name.startsWith(`${batchRef}__`))).length;
   }
 
   /**
@@ -223,7 +225,7 @@ export class OfflineQueue {
    * the whole batch is completed, so re-reading after a mid-extraction crash
    * cannot mint a second chunk identity for rows Central already accepted.
    */
-  ack(chunk: QueuedChunk): void {
+  ack(chunk: QueuedChunk, rejected?: number): void {
     const prepared = this.prepareForUpload(chunk);
     const target = this.receiptPath(prepared.batchRef, prepared.sequence);
     if (existsSync(target)) {
@@ -249,11 +251,38 @@ export class OfflineQueue {
       chunkRef: prepared.chunkRef,
       payloadSha256: prepared.payloadSha256,
       records: prepared.records.length,
+      rejected,
       acknowledgedAt: new Date().toISOString(),
     };
     writeFileSync(temp, JSON.stringify(receipt), "utf8");
     renameSync(temp, target);
     rmSync(prepared.file, { force: true });
+  }
+
+  /** A crash can leave both the receipt and its pending file; count that sequence once. */
+  durableCoverage(batchRef: string): { rows: number; rejected: number } {
+    const sequences = new Map(this.list("PENDING")
+      .filter((chunk) => chunk.batchRef === batchRef)
+      .map((chunk) => [chunk.sequence, chunk.records.length]));
+    let rejected = 0;
+    for (const file of readdirSync(this.receiptsDir())) {
+      if (!file.startsWith(`${batchRef}__`) || !file.endsWith(".json")) continue;
+      const receipt = JSON.parse(readFileSync(join(this.receiptsDir(), file), "utf8")) as AcknowledgedChunkReceipt;
+      if (receipt.batchRef !== batchRef || !Number.isInteger(receipt.sequence) ||
+          !Number.isInteger(receipt.records) || receipt.records < 0 ||
+          file !== `${batchRef}__${String(receipt.sequence).padStart(6, "0")}.json` ||
+          receipt.chunkRef !== `${batchRef}:${String(receipt.sequence).padStart(6, "0")}` ||
+          !/^[a-f0-9]{64}$/.test(receipt.payloadSha256) ||
+          (receipt.rejected !== undefined && (!Number.isInteger(receipt.rejected) ||
+            receipt.rejected < 0 || receipt.rejected > receipt.records))) {
+        throw new Error("Invalid acknowledged coverage for current recovery batch");
+      }
+      const pending = sequences.get(receipt.sequence);
+      if (pending !== undefined && pending !== receipt.records) throw new Error("Ambiguous acknowledged coverage");
+      sequences.set(receipt.sequence, receipt.records);
+      rejected += receipt.rejected ?? 0;
+    }
+    return { rows: [...sequences.values()].reduce((total, count) => total + count, 0), rejected };
   }
 
   /** Remove local receipts only after Central completion and local watermark durability. */
@@ -262,6 +291,28 @@ export class OfflineQueue {
     for (const name of readdirSync(this.receiptsDir())) {
       if (name.startsWith(prefix) && name.endsWith(".json")) {
         rmSync(join(this.receiptsDir(), name), { force: true });
+      }
+    }
+  }
+
+  /** Only called after Central has accepted the covering replacement batch. */
+  discardSupersededBatch(batchRef: string, range: { from: string; to: string }): void {
+    if (!/^[A-Za-z0-9_-]{5,40}$/.test(batchRef)) throw new Error("Invalid superseded batch reference");
+    const matching = (file: string) => file.startsWith(`${batchRef}__`) &&
+      /^\d+\.json(?:\.tmp)?$/.test(file.slice(batchRef.length + 2));
+    for (const dir of [this.pendingDir(), this.failedDir()]) {
+      for (const file of readdirSync(dir).filter(matching)) {
+        const chunk = this.read(join(dir, file));
+        if (!chunk || chunk.batchRef !== batchRef || !Array.isArray(chunk.records) ||
+            chunk.records.some(({ usageDate }) =>
+              !/^\d{4}-\d{2}-\d{2}$/.test(usageDate) || usageDate < range.from || usageDate > range.to)) {
+          throw new Error("Superseded queue contains unverified or out-of-range work; preserved");
+        }
+      }
+    }
+    for (const dir of [this.pendingDir(), this.failedDir(), this.receiptsDir()]) {
+      for (const file of readdirSync(dir).filter(matching)) {
+        rmSync(join(dir, file), { force: true });
       }
     }
   }
@@ -436,15 +487,18 @@ export class OfflineQueue {
     const target = this.pathFor("PENDING", batchRef, sequence);
     const temp = `${target}.tmp`;
     const { file: _file, ...payload } = chunk;
-    writeFileSync(temp, JSON.stringify({ ...payload, batchRef, sequence, attempts: 0 }), "utf8");
+    writeFileSync(temp, JSON.stringify({
+      ...payload, batchRef, sequence, attempts: 0, chunkRef: undefined, payloadSha256: undefined,
+    }), "utf8");
     renameSync(temp, target);
     rmSync(chunk.file, { force: true });
     return target;
   }
 
   /** Moves parked chunks back into the pending queue (sdc-agent retry). */
-  requeueFailed(): number {
-    const failed = this.list("FAILED");
+  requeueFailed(heldBatchRefs: ReadonlySet<string> = new Set()): number {
+    const failed = this.list("FAILED").filter((chunk) =>
+      !heldBatchRefs.has(chunk.batchRef) && !chunk.lastError?.startsWith("BATCH_INVALIDATED:"));
     for (const chunk of failed) {
       const target = this.pathFor("PENDING", chunk.batchRef, chunk.sequence);
       renameSync(chunk.file, target);

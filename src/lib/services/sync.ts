@@ -10,7 +10,7 @@ import {
   assertAgentSyncAllowed,
   assertAgentSyncAllowedForBatch,
 } from "@/lib/agent-auth/sync-control";
-import { and, eq, gte, lte, sql, type SQL } from "drizzle-orm";
+import { and, eq, gte, lte, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { withWriteConflictRetry } from "@/lib/db/retry";
@@ -25,7 +25,7 @@ import {
   type UploadChunkDatabaseTransaction,
 } from "./idempotent-upload-chunk";
 import { assessSyncCompletion } from "./sync-completion";
-import { agents, drugUsage, drugs, syncBatches, syncRejects } from "@/lib/db/schema";
+import { agents, auditLogs, drugUsage, drugs, globalSyncBackfillRequests, syncBatches, syncRejects } from "@/lib/db/schema";
 import { newId } from "@/lib/ids";
 import {
   drugUsageRecordKey,
@@ -33,7 +33,8 @@ import {
   type DrugUsageRecord,
   type SyncUploadResponse,
 } from "@/lib/shared/canonical";
-import type { AuthenticatedAgent } from "@/lib/agent-auth/verify";
+import { AgentAuthError, type AuthenticatedAgent } from "@/lib/agent-auth/verify";
+import { assertBatchValid, assertNoOpenHistoricalWork, assertUsageInsideBatch, lockSyncFacility } from "./sync-invalidation";
 
 /**
  * Rows per multi-row upsert sent to TiDB.
@@ -152,44 +153,97 @@ export async function startBatch(input: {
   rangeFrom: string | null;
   rangeTo: string | null;
   recordsRead: number;
-}): Promise<{ batchId: string; resumed: boolean }> {
+  supersedesBatchRef?: string;
+  checkOnly?: boolean;
+  resumeExisting?: boolean;
+  orphanSourceBatchRefs?: string[];
+}): Promise<{ batchId: string; resumed: boolean; supersededBatchRef?: string; alreadyCompleted?: boolean }> {
   // Defence in depth. The route checks this too; this is the layer that
   // still holds if a future endpoint reaches the core without asking.
   await assertAgentSyncAllowed(input.agent.agentId);
-  await assertCurrentGlobalSyncStartDateRangeAllowed({
-    rangeFrom: input.rangeFrom,
-    rangeTo: input.rangeTo,
+  if (!input.checkOnly) {
+    await assertCurrentGlobalSyncStartDateRangeAllowed(input);
+  }
+  return db.transaction(async (tx) => {
+    await lockSyncFacility(tx, input.agent.facilityId);
+    const find = async (ref: string) => (await tx
+      .select({
+        id: syncBatches.id, status: syncBatches.status,
+        invalidatedReason: syncBatches.invalidatedReason,
+        rangeFrom: syncBatches.rangeFrom, rangeTo: syncBatches.rangeTo,
+      })
+      .from(syncBatches)
+      .where(and(eq(syncBatches.agentId, input.agent.agentId), eq(syncBatches.facilityId, input.agent.facilityId),
+        eq(syncBatches.batchRef, ref)))
+      .limit(1).for("update"))[0];
+    const existing = await find(input.batchRef);
+    if (existing) assertBatchValid(existing);
+    if (input.checkOnly) {
+      if (!existing) throw new AgentAuthError(404, "BATCH_NOT_FOUND", "Sync batch was not started");
+      return { batchId: existing.id, resumed: true };
+    }
+    if (existing?.status === "COMPLETED" && input.batchRef.startsWith("WEB-") && !input.resumeExisting) {
+      return { batchId: existing.id, resumed: true, alreadyCompleted: true };
+    }
+    for (const ref of input.orphanSourceBatchRefs ?? []) {
+      const source = await find(ref);
+      if (source) assertBatchValid(source);
+    }
+    if (!existing && input.batchRef.startsWith("WEB-")) {
+      const [command] = await tx.select({
+        ref: agents.manualSyncBatchRef, from: agents.syncRequestedFrom, to: agents.syncRequestedTo,
+      }).from(agents).where(eq(agents.id, input.agent.agentId)).limit(1).for("update");
+      if (command?.ref !== input.batchRef ||
+          (command.from && (command.from !== input.rangeFrom || command.to !== input.rangeTo))) {
+        throw new AgentAuthError(409, "MANUAL_REQUEST_CHANGED", "Web sync authorization is no longer current");
+      }
+    }
+    if (input.supersedesBatchRef) {
+      if (input.supersedesBatchRef === input.batchRef || !input.rangeFrom || !input.rangeTo) {
+        throw new AgentAuthError(422, "INVALID_SUPERSESSION", "Replacement requires a fresh reference and exact range");
+      }
+      await assertNoOpenHistoricalWork(tx, input.agent.facilityId, input.agent.agentId);
+      const old = await find(input.supersedesBatchRef);
+      if (existing && (existing.rangeFrom !== input.rangeFrom || existing.rangeTo !== input.rangeTo)) {
+        throw new AgentAuthError(409, "INVALID_SUPERSESSION", "Replacement batch range no longer matches");
+      }
+      if (old) {
+        const [historical] = await tx.select({ id: globalSyncBackfillRequests.id })
+          .from(globalSyncBackfillRequests).where(eq(globalSyncBackfillRequests.linkedBatchId, old.id)).limit(1);
+        if (historical) {
+          throw new AgentAuthError(409, "INVALID_SUPERSESSION", "An ordinary command cannot replace a historical batch");
+        }
+        if (!old.invalidatedReason) {
+          await tx.update(syncBatches).set({
+            invalidatedReason: "SUPERSEDED",
+            ...(old.status === "STARTED" || old.status === "UPLOADING"
+              ? { status: "ABORTED" as const, completedAt: new Date() } : {}),
+          }).where(eq(syncBatches.id, old.id));
+        }
+      } else {
+        // A late retry of an orphaned start cannot recreate the retired identity.
+        await tx.insert(syncBatches).values({
+          id: newId(), batchRef: input.supersedesBatchRef, agentId: input.agent.agentId,
+          facilityId: input.agent.facilityId, mode: "RETRY", status: "ABORTED",
+          rangeFrom: input.rangeFrom, rangeTo: input.rangeTo, startedAt: new Date(),
+          completedAt: new Date(), invalidatedReason: "SUPERSEDED",
+        });
+      }
+    }
+    const supersession = input.supersedesBatchRef ? { supersededBatchRef: input.supersedesBatchRef } : {};
+    if (existing) return { batchId: existing.id, resumed: true,
+      alreadyCompleted: existing.status === "COMPLETED", ...supersession };
+    const batchId = newId();
+    await tx.insert(syncBatches).values({
+      id: batchId, batchRef: input.batchRef, agentId: input.agent.agentId,
+      facilityId: input.agent.facilityId, mode: input.mode, status: "STARTED",
+      rangeFrom: input.rangeFrom, rangeTo: input.rangeTo,
+      startedAt: new Date(), recordsRead: input.recordsRead,
+    });
+    await tx.update(agents).set({ status: "SYNCING", lastSyncAt: new Date() })
+      .where(eq(agents.id, input.agent.agentId));
+    return { batchId, resumed: false, ...supersession };
   });
-  const existing = await db
-    .select({ id: syncBatches.id, status: syncBatches.status })
-    .from(syncBatches)
-    .where(
-      and(eq(syncBatches.agentId, input.agent.agentId), eq(syncBatches.batchRef, input.batchRef)),
-    )
-    .limit(1);
-
-  if (existing[0]) return { batchId: existing[0].id, resumed: true };
-
-  const batchId = newId();
-  await db.insert(syncBatches).values({
-    id: batchId,
-    batchRef: input.batchRef,
-    agentId: input.agent.agentId,
-    facilityId: input.agent.facilityId,
-    mode: input.mode,
-    status: "STARTED",
-    rangeFrom: input.rangeFrom,
-    rangeTo: input.rangeTo,
-    startedAt: new Date(),
-    recordsRead: input.recordsRead,
-  });
-
-  await db
-    .update(agents)
-    .set({ status: "SYNCING", lastSyncAt: new Date() })
-    .where(eq(agents.id, input.agent.agentId));
-
-  return { batchId, resumed: false };
 }
 
 /** Upserts drug master rows for the facility (names are versioned by usage rows). */
@@ -275,10 +329,32 @@ export async function ingestUsageRecords(input: {
   pcucode: string;
   sourceVersion: string | null;
   records: DrugUsageRecord[];
+  drugs?: DrugMasterRecord[];
 }, options?: { transaction?: UploadChunkDatabaseTransaction }): Promise<SyncUploadResponse> {
   if (!options?.transaction) {
     await assertAgentSyncAllowed(input.agent.agentId);
     await assertCurrentGlobalSyncStartDateRecordsAllowed(input.records);
+    const result = await db.transaction(async (tx) => {
+      await lockSyncFacility(tx, input.agent.facilityId);
+      const [batch] = await tx.select({
+        status: syncBatches.status, invalidatedReason: syncBatches.invalidatedReason,
+        rangeFrom: syncBatches.rangeFrom, rangeTo: syncBatches.rangeTo,
+      }).from(syncBatches).where(and(
+        eq(syncBatches.id, input.batchId), eq(syncBatches.agentId, input.agent.agentId),
+        eq(syncBatches.facilityId, input.agent.facilityId),
+      )).limit(1).for("update");
+      if (!batch) throw new AgentAuthError(404, "BATCH_NOT_FOUND", "Sync batch was not started");
+      assertBatchValid(batch);
+      assertUsageInsideBatch(batch, input.records);
+      await assertAgentSyncAllowed(input.agent.agentId);
+      if (batch.status === "COMPLETED") throw new AgentAuthError(409, "BATCH_CLOSED", "Sync batch is already completed");
+      if (input.drugs?.length) {
+        await upsertDrugMaster(input.agent, input.drugs, input.sourceVersion, { transaction: tx });
+      }
+      return ingestUsageRecords(input, { transaction: tx });
+    });
+    if (result.accepted || input.drugs?.length) invalidateUsageReports();
+    return result;
   }
   const writer = options?.transaction ?? db;
   const valid: ValidatedRecord[] = [];
@@ -412,6 +488,7 @@ export async function ingestIdempotentUsageChunk(input: {
       batchRef: input.batchRef,
       chunkRef: input.chunkRef,
       payloadSha256: input.payloadSha256,
+      records: input.records,
     },
     async (transaction, batchId) => {
       await assertAgentSyncAllowedForBatch(input.agent.agentId, input.batchRef);
@@ -458,6 +535,7 @@ export async function completeBatch(input: {
     errorMessage: input.errorMessage ?? null,
   };
   return db.transaction(async (tx) => {
+    await lockSyncFacility(tx, input.agent.facilityId);
     const selectBatch = () =>
       tx
         .select({
@@ -473,15 +551,20 @@ export async function completeBatch(input: {
           recordsSent: syncBatches.recordsSent,
           recordsRejected: syncBatches.recordsRejected,
           errorMessage: syncBatches.errorMessage,
+          invalidatedReason: syncBatches.invalidatedReason,
         })
         .from(syncBatches)
         .where(eq(syncBatches.id, input.batchId))
-        .limit(1);
+        .limit(1).for("update");
     const [batch] = await selectBatch();
     if (!batch) throw new Error("Sync batch was not started");
+    assertBatchValid(batch);
     const completion = assessSyncCompletion(batch, payload);
     if (completion.replay) return { replayed: true };
-    const servedRequest = Boolean(
+    const [currentAgent] = await tx.select({ manualRef: agents.manualSyncBatchRef })
+      .from(agents).where(eq(agents.id, input.agent.agentId)).limit(1).for("update");
+    const servedManual = currentAgent?.manualRef === batch.batchRef;
+    const servedRequest = !currentAgent?.manualRef && Boolean(
       input.agent.syncRequestedFrom &&
         batch.rangeFrom === input.agent.syncRequestedFrom &&
         batch.rangeTo === input.agent.syncRequestedTo,
@@ -546,7 +629,8 @@ export async function completeBatch(input: {
         // it. Clearing on any successful sync let an unrelated run - the one
         // the agent starts the moment it launches - throw away a request that
         // had not been carried out yet.
-        ...(servedRequest ? { syncRequestedFrom: null, syncRequestedTo: null } : {}),
+        ...(servedManual ? { syncRequestedAt: null, syncRequestedFrom: null, syncRequestedTo: null, manualSyncBatchRef: null }
+          : servedRequest ? { syncRequestedFrom: null, syncRequestedTo: null } : {}),
       })
       .where(eq(agents.id, input.agent.agentId));
   } else {
@@ -575,17 +659,9 @@ export interface PurgeRequest {
 
 export interface PurgeResult {
   deletedRows: number;
+  invalidatedBatches: number;
   /** what the agent will re-read from on its next run, null = everything */
   watermarkResetTo: string | null;
-}
-
-/** Rows that a purge would remove, so the operator sees the size first. */
-export async function countFacilityUsage(request: PurgeRequest): Promise<number> {
-  const [row] = await db
-    .select({ total: sql<number>`COUNT(*)` })
-    .from(drugUsage)
-    .where(purgeWhere(request));
-  return Number(row?.total ?? 0);
 }
 
 function purgeWhere(request: PurgeRequest): SQL {
@@ -611,35 +687,62 @@ function purgeWhere(request: PurgeRequest): SQL {
  * the record of what happened, and the second is shared reference data whose
  * loss would cost every remaining row its category, unit and status.
  */
-export async function purgeFacilityUsage(request: PurgeRequest): Promise<PurgeResult> {
-  // drizzle-mysql2 hands back [ResultSetHeader, fields]; affectedRows lives on
-  // the header, not on the array. Reading it off the array gave 0 every time,
-  // which would have reported "ล้างแล้ว 0 รายการ" after deleting hundreds.
-  const deleted = (await db.delete(drugUsage).where(purgeWhere(request))) as unknown as [
-    { affectedRows?: number } | undefined,
-  ];
-  const deletedRows = Number(deleted?.[0]?.affectedRows ?? 0);
-
-  // Re-reading one day either side of the boundary is cheap and removes any
-  // argument about whether the endpoint itself was included.
+export async function purgeFacilityUsage(request: PurgeRequest & {
+  audit: { requestId: string; actorId: string; actorLabel: string; ip: string | null };
+}): Promise<PurgeResult> {
   const watermark = request.from ? previousDay(request.from) : null;
-
-  const agentRows = await db
-    .select({ id: agents.id, lastSyncedVisitDate: agents.lastSyncedVisitDate })
-    .from(agents)
-    .where(eq(agents.facilityId, request.facilityId));
-
-  for (const agent of agentRows) {
-    // Only ever move the watermark backwards.
-    if (watermark && agent.lastSyncedVisitDate && agent.lastSyncedVisitDate <= watermark) continue;
-    await db
-      .update(agents)
-      .set({ lastSyncedVisitDate: watermark })
-      .where(eq(agents.id, agent.id));
-  }
-
+  const result = await db.transaction(async (tx) => {
+    await lockSyncFacility(tx, request.facilityId);
+    const [previous] = await tx.select({ metadata: auditLogs.metadata }).from(auditLogs).where(and(
+      eq(auditLogs.facilityId, request.facilityId), eq(auditLogs.action, "FACILITY_DATA_PURGE"),
+      eq(auditLogs.actorId, request.audit.actorId),
+      sql`JSON_UNQUOTE(JSON_EXTRACT(${auditLogs.metadata}, '$.requestId')) = ${request.audit.requestId}`,
+    )).limit(1).for("update");
+    if (previous) {
+      const metadata = previous.metadata as PurgeResult & { from: string | null; to: string | null };
+      if (metadata.from !== request.from || metadata.to !== request.to) {
+        throw new AgentAuthError(409, "PURGE_REQUEST_CHANGED", "Purge retry must use the original scope");
+      }
+      return { deletedRows: metadata.deletedRows, invalidatedBatches: metadata.invalidatedBatches,
+        watermarkResetTo: metadata.watermarkResetTo };
+    }
+    await assertNoOpenHistoricalWork(tx, request.facilityId);
+    const matchesWindow = and(
+      request.from ? or(isNull(syncBatches.rangeTo), gte(syncBatches.rangeTo, request.from)) : undefined,
+      request.to ? or(isNull(syncBatches.rangeFrom), lte(syncBatches.rangeFrom, request.to)) : undefined,
+    );
+    const [invalidated] = await tx.update(syncBatches).set({ invalidatedReason: "PURGED" }).where(and(
+      eq(syncBatches.facilityId, request.facilityId), isNull(syncBatches.invalidatedReason),
+      matchesWindow ? or(matchesWindow, sql`EXISTS (
+        SELECT 1 FROM ${drugUsage} WHERE ${drugUsage.syncBatchId} = ${syncBatches.id} AND ${purgeWhere(request)}
+      )`) : undefined,
+    ));
+    await tx.update(syncBatches).set({ status: "ABORTED", completedAt: new Date() }).where(and(
+      eq(syncBatches.facilityId, request.facilityId), eq(syncBatches.invalidatedReason, "PURGED"),
+      or(eq(syncBatches.status, "STARTED"), eq(syncBatches.status, "UPLOADING")),
+    ));
+    const [deleted] = await tx.delete(drugUsage).where(purgeWhere(request));
+    await tx.update(agents).set({
+      lastSyncedVisitDate: watermark ? sql`LEAST(${agents.lastSyncedVisitDate}, ${watermark})` : null,
+    }).where(eq(agents.facilityId, request.facilityId));
+    await tx.update(agents).set({
+      manualSyncBatchRef: null, syncRequestedAt: null, syncRequestedFrom: null, syncRequestedTo: null,
+    }).where(and(eq(agents.facilityId, request.facilityId), sql`EXISTS (
+      SELECT 1 FROM ${syncBatches} WHERE ${syncBatches.agentId} = ${agents.id}
+      AND ${syncBatches.batchRef} = ${agents.manualSyncBatchRef}
+      AND ${syncBatches.invalidatedReason} IS NOT NULL
+    )`));
+    const outcome = { deletedRows: deleted.affectedRows, invalidatedBatches: invalidated.affectedRows, watermarkResetTo: watermark };
+    await tx.insert(auditLogs).values({
+      actorType: "USER", actorId: request.audit.actorId, actorLabel: request.audit.actorLabel,
+      ip: request.audit.ip, action: "FACILITY_DATA_PURGE", resource: "drug_usage",
+      resourceId: request.facilityId, facilityId: request.facilityId,
+      metadata: { ...outcome, from: request.from, to: request.to, requestId: request.audit.requestId },
+    });
+    return outcome;
+  });
   invalidateUsageReports();
-  return { deletedRows, watermarkResetTo: watermark };
+  return result;
 }
 
 function previousDay(date: string): string {

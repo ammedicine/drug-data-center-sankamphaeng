@@ -187,6 +187,7 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
       syncRequested: agent.syncRequested,
       syncRequestedFrom: agent.syncRequestedFrom,
       syncRequestedTo: agent.syncRequestedTo,
+      manualSyncBatchRef: agent.manualSyncBatchRef,
       verifyRequested: agent.verifyRequested,
       // The instruction, on the channel the agent already calls on. Nothing
       // reaches into the clinic's LAN; the agent asks, and this is the answer.

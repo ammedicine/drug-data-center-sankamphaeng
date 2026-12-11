@@ -276,6 +276,8 @@ export interface AgentConfigResponse {
    */
   syncRequestedFrom?: string | null;
   syncRequestedTo?: string | null;
+  manualSyncBatchRef?: string | null;
+  safeSyncRecovery?: boolean;
   /** an operator asked for a full month-by-month reconciliation */
   verifyRequested: boolean;
 

@@ -38,8 +38,7 @@ vi.mock("@/lib/db", () => {
       });
     },
   });
-  return {
-    db: {
+  const writer = {
       insert: capture,
       update: () => ({ set: () => ({ where: () => done }) }),
       // The ingestion core asks whether the centre is still accepting this
@@ -51,6 +50,18 @@ vi.mock("@/lib/db", () => {
           where: () => ({
             limit: () => Promise.resolve([{ state: "RUNNING", reason: null }]),
           }),
+        }),
+      }),
+  };
+  return {
+    db: {
+      ...writer,
+      transaction: (work: (tx: unknown) => unknown) => work({
+        ...writer,
+        select: () => ({
+          from: () => ({ where: () => ({ limit: () => ({
+            for: () => Promise.resolve([{ id: "fixture", status: "UPLOADING", invalidatedReason: null }]),
+          }) }) }),
         }),
       }),
     },

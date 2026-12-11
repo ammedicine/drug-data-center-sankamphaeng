@@ -76,6 +76,25 @@ git push        # Vercel build อัตโนมัติ
 - [ ] ตรวจ `/reports/drug-usage` ว่ามีข้อมูล
 - [ ] ทดสอบ facility isolation: ผู้ใช้ รพ.สต. A ใส่ `?facility=<B>` ต้องได้ 403
 
+## Purge / Sync Recovery v1.1.21 rollout gate
+
+รอ owner approval สำหรับ commit/push, Production schema change, deploy, release และ Agent command.
+GitHub main เชื่อม auto-deploy จึงต้องยืนยัน schema ก่อนให้ commit ใหม่ขึ้น main.
+บน Production ที่ตรวจพบถึง 0014 ให้ตรวจและอนุมัติ Auth commits `76d4789` และ `1f714a8`
+ร่วมกับแผน rollout ก่อนใช้ runner ตามลำดับ `0015 → 0016 → 0017`. ห้าม apply 0017 ข้าม journal
+หรือนำ Auth ขึ้นโดยไม่ผ่าน owner review. ตรวจ schema หลังแต่ละขั้น, คงผู้ใช้และ settings เดิม,
+และตรวจความพร้อมของ email sender/config แยกจาก admin-assisted recovery.
+
+เมื่อ schema ครบและ Central รุ่นใหม่ผ่าน health check ให้ยืนยัน heartbeat ของ Agent v1.1.20
+ก่อนเผยแพร่ v1.1.21 ที่มี installer, verified manifest และ component assets ทั้งสี่.
+คำสั่ง manual แบบ batch reference คงที่ต้องใช้ v1.1.21; v1.1.20 ยังคุยโพรโทคอล sync เดิมได้
+และจะไม่ได้รับคำสั่งใหม่นี้ผ่าน legacy boolean.
+เริ่มอัปเดตด้วยคำสั่ง exact Agent scoped และอนุมัติ canary แยก. ตรวจ identity, enrollment,
+queue, watermark และ pause state. สำหรับ RPST-05957 ให้ตรวจหลักฐานอีกครั้งก่อนคำสั่ง fresh sync
+หรือ purge ซ้ำ. Receipt เดิมที่ยังอยู่เป็นประวัติการรับข้อมูลและไม่ได้ยืนยันว่า facts ยังอยู่.
+ไม่มี archive table และไม่ต้องสร้างสำเนา usage facts ใน TiDB. คง Global Sync Policy และ
+historical backfill ตามสถานะที่ owner อนุมัติ.
+
 ## 5. Global Sync Start Date rollout (Central deployed; policy inactive)
 
 ### Current verified production state (2026-10-25)

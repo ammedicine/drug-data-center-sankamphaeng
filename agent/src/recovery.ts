@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 import type { AgentStatus } from "./config";
@@ -18,6 +18,9 @@ export interface NormalSyncRecoveryManifest {
   verifiedThrough: string;
   phase: "UPLOADING" | "COMPLETING";
   createdAt: string;
+  explicitManual?: boolean;
+  invalidated?: boolean;
+  supersedesBatchRef?: string;
 }
 
 function validate(value: NormalSyncRecoveryManifest): void {
@@ -55,6 +58,42 @@ export class NormalSyncRecoveryStore {
     return value;
   }
 
+  private heldDirectory(): string {
+    return resolve(this.dataDirectory, "queue", "deferred-normal-recovery");
+  }
+
+  private heldPath(batchRef: string): string {
+    if (!/^[A-Za-z0-9_-]{5,40}$/.test(batchRef)) throw new Error("Invalid recovery batch reference");
+    return resolve(this.heldDirectory(), `${batchRef}.json`);
+  }
+
+  /** Called under the sync lock. Move the manifest before occupying the active slot. */
+  defer(value: NormalSyncRecoveryManifest): void {
+    const held = this.heldPath(value.batchRef);
+    mkdirSync(this.heldDirectory(), { recursive: true });
+    if (existsSync(held)) throw new Error("Deferred recovery already exists for this batch");
+    renameSync(this.path(), held);
+  }
+
+  deferred(): NormalSyncRecoveryManifest[] {
+    const dir = this.heldDirectory();
+    if (!existsSync(dir)) return [];
+    return readdirSync(dir).filter((file) => file.endsWith(".json")).sort().map((file) => {
+      const value = JSON.parse(readFileSync(resolve(dir, file), "utf8")) as NormalSyncRecoveryManifest;
+      validate(value);
+      if (this.heldPath(value.batchRef) !== resolve(dir, file)) throw new Error("Invalid deferred recovery identity");
+      return value;
+    });
+  }
+
+  heldBatchRefs(): Set<string> {
+    return new Set(this.deferred().map((value) => value.batchRef));
+  }
+
+  clearDeferred(batchRef: string): void {
+    rmSync(this.heldPath(batchRef), { force: true });
+  }
+
   save(value: NormalSyncRecoveryManifest): void {
     validate(value);
     const target = this.path();
@@ -67,6 +106,13 @@ export class NormalSyncRecoveryStore {
   clear(): void {
     rmSync(this.path(), { force: true });
   }
+}
+
+export function coversRecovery(
+  range: { from: string; to: string },
+  recovery: Pick<NormalSyncRecoveryManifest, "rangeFrom" | "rangeTo">,
+): boolean {
+  return range.from <= recovery.rangeFrom && range.to >= recovery.rangeTo;
 }
 
 /** Adopts only the fully evidenced v1.1.17 interrupted-run shape. */

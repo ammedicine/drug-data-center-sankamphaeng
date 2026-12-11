@@ -126,6 +126,17 @@ Agent รุ่นเก่าที่ไม่ส่งทั้งสอง f
 ถ้า identity หรือ payload ต่างกันตอบ `409 SYNC_COMPLETION_CONFLICT` และไม่แก้สถานะใด ๆ Agent รุ่น
 v1.1.16 ยังใช้ first-completion response `{ "ok": true }` แบบเดิมได้และไม่ต้องรู้จัก field `replayed`
 
+### Purge / explicit normal sync (Phase 1)
+
+- Heartbeat ส่ง `manualSyncBatchRef` แบบ optional พร้อมช่วงเดิมของ `syncRequestedFrom/To`.
+  Agent รุ่นที่ไม่รองรับ field นี้จะไม่รับคำสั่ง manual รูปแบบใหม่ผ่าน legacy boolean.
+- `sync/start` รองรับ `supersedesBatchRef` สำหรับ normal batch ใหม่ของ Agent เดียวกัน แม้ช่วงต่างกัน.
+  Central ยืนยันด้วย `supersededBatchRef`; การล้างไฟล์ฝั่ง Agent ยังต้องผ่าน coverage และ completion.
+  ตรวจสถานะ orphan แบบไม่เปิด batch ผ่าน `checkOnly: true` เฉพาะเมื่อ config มี
+  `safeSyncRecovery: true`; เมื่อ rehome, `orphanSourceBatchRefs` ถูกตรวจซ้ำใน transaction ที่เปิด batch
+- Batch ที่ถูก invalidate ตอบ `409 BATCH_INVALIDATED` ที่ start/upload/complete ก่อนคืนผล receipt.
+  การส่งวันรับบริการนอกช่วงของ batch ถูกปฏิเสธด้วย `422 RECORD_OUTSIDE_BATCH`.
+
 ## 3. รูปแบบ error
 
 ```json

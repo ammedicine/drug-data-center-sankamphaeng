@@ -32,6 +32,14 @@ Migration 0016 เพิ่ม `users.must_change_password BOOLEAN NOT NULL DEFA
 เพื่อบังคับผู้ใช้ที่ได้รับรหัสผ่านชั่วคราวจากผู้ดูแลไปตั้งรหัสถาวรก่อนใช้งานส่วนอื่น ผู้ใช้เดิมจึง
 ไม่ถูกบังคับย้อนหลัง และการออก/เปลี่ยนรหัสยังหมุน `session_epoch` โดยไม่เก็บ plaintext password.
 
+Migration `0017_purge_sync_recovery` เพิ่ม nullable `agents.manual_sync_batch_ref`
+และ `sync_batches.invalidated_reason` เท่านั้น. ไม่มีตาราง archive/staging หรือสำเนา usage facts.
+ใช้สถานะ ABORTED สำหรับรอบที่ยังเปิดเมื่อถูก invalidate; เก็บสถานะเดิมของรอบที่จบแล้ว
+และอาศัย invalidation marker เพื่อปฏิเสธ replay. Apply migrations ที่ค้างตามลำดับก่อนเปิด
+Central build ที่อ่าน 0017 และก่อนติดตั้ง Agent ที่รับคำสั่ง manual แบบใหม่. การลบเป็น transaction
+เดียวดังนั้น scope ที่ใหญ่เกิน transaction/time limit ของ TiDB/Vercel จะล้มโดยไม่ commit บางส่วน
+และควรแบ่งเป็นช่วงที่ owner ยืนยันเป็นรายคำขอ
+
 ## drug_usage — หัวใจของระบบ
 
 ```

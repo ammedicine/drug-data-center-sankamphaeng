@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { ChevronUp, Plus } from "lucide-react";
 import { useFormStatus } from "react-dom";
 
@@ -415,6 +415,11 @@ export function FacilityPurgeForm({
 }) {
   const [state, action] = useActionState<ActionState, FormData>(purgeFacilityDataAction, {});
   const [scope, setScope] = useState<"range" | "all">("range");
+  const request = useRef<{ key: string; id: string } | null>(null);
+  const requestId = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (state.success) request.current = null;
+  }, [state]);
 
   return (
     <form
@@ -422,12 +427,18 @@ export function FacilityPurgeForm({
       className="space-y-3"
       onSubmit={(event) => {
         const what = scope === "all" ? "ข้อมูลทั้งหมด" : "ข้อมูลในช่วงวันที่ที่เลือก";
-        if (!confirm(`ล้าง${what}ของ ${facilityName}?\n\nการลบนี้ย้อนกลับไม่ได้จากหน้าเว็บ`)) {
+        if (!confirm(`ล้าง${what}ของ ${facilityName}?\n\nระบบจะลบข้อมูลถาวรโดยไม่สำรอง และปิดสิทธิ์ของรอบซิงก์เดิมที่ทับช่วงนี้`)) {
           event.preventDefault();
+          return;
         }
+        const submitted = new FormData(event.currentTarget);
+        const key = JSON.stringify([scope, submitted.get("from"), submitted.get("to")]);
+        if (!request.current || request.current.key !== key) request.current = { key, id: crypto.randomUUID() };
+        if (requestId.current) requestId.current.value = request.current.id;
       }}
     >
       <input type="hidden" name="facilityId" value={facilityId} />
+      <input type="hidden" name="purgeRequestId" ref={requestId} />
 
       <div className="flex flex-wrap gap-4">
         {(

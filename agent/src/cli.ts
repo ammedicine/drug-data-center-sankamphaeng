@@ -44,6 +44,7 @@ import {
   updateCheckStartTime,
 } from "./schedule";
 import { OfflineQueue } from "./queue/queue";
+import { NormalSyncRecoveryStore } from "./recovery";
 import { nextBatchRef, SyncRunner, type SyncMode } from "./sync";
 import { adoptHistoricalBackfill, type HistoricalBackfillContext } from "./historical-backfill";
 import { CLOCK_CHECK_MIN_INTERVAL_MS, CLOCK_SYNC_COOLDOWN_MS, healClock } from "./clock";
@@ -246,15 +247,19 @@ async function enroll(): Promise<void> {
 }
 
 async function sync(): Promise<void> {
-  const mode = (arg("mode") ?? "INCREMENTAL").toUpperCase() as SyncMode;
+  const from = arg("from") ?? null;
+  const to = arg("to") ?? null;
+  if (Boolean(from) !== Boolean(to)) throw new Error("Specify both --from and --to");
+  const mode = (arg("mode") ?? (from ? "MANUAL_RANGE" : "INCREMENTAL")).toUpperCase() as SyncMode;
   const runner = new SyncRunner();
   try {
     await runner.heartbeat("SYNCING");
     const result = await withSyncLock("sync (manual)", () =>
       runner.run({
         mode,
-      from: arg("from") ?? null,
-      to: arg("to") ?? null,
+      from,
+      to,
+      explicitManual: mode !== "RETRY",
       dryRun: has("dry-run"),
       }),
     );
@@ -337,28 +342,30 @@ async function verify(): Promise<void> {
 async function retry(): Promise<void> {
   const queue = new OfflineQueue(dataDir());
   const runner = new SyncRunner();
-
-  const moved = queue.requeueFailed();
-  if (queue.count("PENDING") > 0) {
-    const recovered = await withSyncLock("retry (manual)", () => runner.run({ mode: "RETRY" }));
+  await withSyncLock("retry (manual)", async () => {
+    const held = new NormalSyncRecoveryStore(dataDir()).heldBatchRefs();
+    const moved = queue.requeueFailed(held);
+    if (queue.list("PENDING").some((chunk) => !held.has(chunk.batchRef))) {
+      const recovered = await runner.run({ mode: "RETRY" });
+      console.log(
+        `นำกลับเข้าคิว ${moved} chunk · batch ${recovered.batchRef} · ` +
+          `บันทึกสำเร็จ ${recovered.accepted} · ปฏิเสธ ${recovered.rejected} · ` +
+          `ค้าง ${recovered.pendingChunks}`,
+      );
+      return;
+    }
+    const result = await runner.flushQueue();
     console.log(
-      `นำกลับเข้าคิว ${moved} chunk · batch ${recovered.batchRef} · ` +
-        `บันทึกสำเร็จ ${recovered.accepted} · ปฏิเสธ ${recovered.rejected} · ` +
-        `ค้าง ${recovered.pendingChunks}`,
+      `นำกลับเข้าคิว ${moved} chunk · บันทึกสำเร็จ ${result.accepted} · ปฏิเสธ ${result.rejected} · ค้าง ${result.remaining}`,
     );
-    return;
-  }
-  const result = await withSyncLock("retry (manual)", () => runner.flushQueue());
-  console.log(
-    `นำกลับเข้าคิว ${moved} chunk · บันทึกสำเร็จ ${result.accepted} · ปฏิเสธ ${result.rejected} · ค้าง ${result.remaining}`,
-  );
 
-  // Anything that failed permanently is usually a chunk whose batch the server
-  // has already closed; move it to a fresh batch rather than leaving it parked.
-  const recovery = await runner.recoverOrphanChunks();
-  if (recovery.recovered) {
-    console.log(`กู้ข้อมูลที่ค้าง ${recovery.recovered} รายการ ผ่านรอบใหม่ ${recovery.batchRef}`);
-  }
+    // Anything that failed permanently is usually a chunk whose batch the server
+    // has already closed; move it to a fresh batch rather than leaving it parked.
+    const recovery = await runner.recoverOrphanChunks();
+    if (recovery.recovered) {
+      console.log(`กู้ข้อมูลที่ค้าง ${recovery.recovered} รายการ ผ่านรอบใหม่ ${recovery.batchRef}`);
+    }
+  });
 }
 
 /**
@@ -520,6 +527,7 @@ async function run(): Promise<void> {
     reason: string,
     window?: { from: string; to: string },
     historicalBackfill?: HistoricalBackfillContext,
+    manualBatchRef?: string,
   ) => {
     if (stopping || running) return;
     running = true;
@@ -534,8 +542,9 @@ async function run(): Promise<void> {
       const result = await withSyncLock(`sync (${reason})`, () =>
         runner.run(
           window
-            ? { mode: "MANUAL_RANGE", from: window.from, to: window.to, ...(historicalBackfill ? { historicalBackfill } : {}) }
-            : { mode: "INCREMENTAL" },
+            ? { mode: "MANUAL_RANGE", from: window.from, to: window.to, historicalBackfill,
+              explicitManual: !historicalBackfill && reason === "central request", manualBatchRef }
+            : { mode: "INCREMENTAL", explicitManual: reason === "central request", manualBatchRef },
         ),
       );
       // Reports that a run happened, so an operator's "sync now" is counted
@@ -665,7 +674,7 @@ async function run(): Promise<void> {
           );
           return;
         }
-        if (config?.verifyRequested) {
+        if (config?.verifyRequested && !config.manualSyncBatchRef) {
           running = true;
           try {
             log.info("verify requested by an operator");
@@ -679,10 +688,11 @@ async function run(): Promise<void> {
           }
           return;
         }
-        if (config?.syncRequested) {
+        if (config?.manualSyncBatchRef || config?.syncRequested) {
           const from = config.syncRequestedFrom;
           const to = config.syncRequestedTo;
-          await runOnce("central request", from && to ? { from, to } : undefined);
+          await runOnce("central request", from && to ? { from, to } : undefined, undefined,
+            config.manualSyncBatchRef ?? undefined);
           return;
         }
       }

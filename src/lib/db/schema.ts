@@ -245,6 +245,7 @@ export const agents = mysqlTable(
     failedCount: int("failed_count").notNull().default(0),
     /** set by an operator pressing "Sync Now"; the agent picks it up on its next heartbeat */
     syncRequestedAt: datetime("sync_requested_at"),
+    manualSyncBatchRef: varchar("manual_sync_batch_ref", { length: 40 }),
     /**
      * Service dates the operator asked for. Empty means "carry on from the
      * watermark"; set means re-read exactly this window, which is how someone
@@ -452,6 +453,7 @@ export const syncBatches = mysqlTable(
     id: id("id").primaryKey(),
     /** agent-generated reference, e.g. SYNC-20260904-000001 */
     batchRef: varchar("batch_ref", { length: 40 }).notNull(),
+    invalidatedReason: varchar("invalidated_reason", { length: 24 }),
     agentId: id("agent_id").notNull(),
     facilityId: id("facility_id").notNull(),
     mode: mysqlEnum("mode", SYNC_MODES).notNull().default("INCREMENTAL"),

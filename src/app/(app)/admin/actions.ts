@@ -11,7 +11,9 @@ import {
   resolveAgentIds,
   SyncControlAuthorizationError,
 } from "@/lib/services/fleet";
-import { countFacilityUsage, purgeFacilityUsage } from "@/lib/services/sync";
+import { purgeFacilityUsage } from "@/lib/services/sync";
+import { AgentAuthError } from "@/lib/agent-auth/verify";
+import { assertNoOpenHistoricalWork, lockSyncFacility } from "@/lib/services/sync-invalidation";
 import { globalSyncStartDateIsoDateSchema } from "@/lib/services/global-sync-policy";
 import {
   GlobalSyncStartDateManagementError,
@@ -348,10 +350,29 @@ export async function requestSyncAction(
   }
   if (from && to && from > to) return fail("วันเริ่มต้องไม่เกินวันสิ้นสุด");
 
-  await db
-    .update(agents)
-    .set({ syncRequestedAt: new Date(), syncRequestedFrom: from, syncRequestedTo: to })
-    .where(eq(agents.id, agentId));
+  if (from && to && ![from, to].every(isServiceDate)) return fail("วันที่รับบริการไม่ถูกต้อง");
+  try {
+    await db.transaction(async (tx) => {
+      await lockSyncFacility(tx, agent.facilityId);
+      await assertNoOpenHistoricalWork(tx, agent.facilityId, agentId);
+      const [current] = await tx.select({
+        ref: agents.manualSyncBatchRef, from: agents.syncRequestedFrom,
+        to: agents.syncRequestedTo, status: agents.status,
+      }).from(agents).where(and(eq(agents.id, agentId), eq(agents.facilityId, agent.facilityId)))
+        .limit(1).for("update");
+      if (!current || current.status === "DISABLED") {
+        throw new AgentAuthError(409, "AGENT_UNAVAILABLE", "Agent ไม่พร้อมรับคำสั่ง");
+      }
+      if (current.ref && current.from === from && current.to === to) return;
+      await tx.update(agents).set({
+        manualSyncBatchRef: `WEB-${newId()}`,
+        syncRequestedAt: new Date(), syncRequestedFrom: from, syncRequestedTo: to,
+      }).where(eq(agents.id, agentId));
+    });
+  } catch (error) {
+    if (error instanceof AgentAuthError) return fail(error.message);
+    throw error;
+  }
 
   await writeAudit({
     actorType: "USER",
@@ -781,6 +802,9 @@ export async function purgeFacilityDataAction(
 
   const facilityId = String(formData.get("facilityId") ?? "");
   const scope = String(formData.get("scope") ?? "range");
+  if (scope !== "range" && scope !== "all") return fail("ขอบเขตการล้างไม่ถูกต้อง");
+  const requestId = String(formData.get("purgeRequestId") ?? "");
+  if (!/^[a-f0-9-]{36}$/i.test(requestId)) return fail("คำขอล้างไม่สมบูรณ์ กรุณาลองใหม่");
   const confirm = String(formData.get("confirm") ?? "").trim();
 
   const [facility] = await db
@@ -800,39 +824,34 @@ export async function purgeFacilityDataAction(
     from = String(formData.get("from") ?? "").trim() || null;
     to = String(formData.get("to") ?? "").trim() || null;
     if (!from || !to) return fail("กรุณาเลือกช่วงวันที่รับบริการให้ครบทั้งวันเริ่มและวันสิ้นสุด");
+    if (![from, to].every(isServiceDate)) return fail("วันที่รับบริการไม่ถูกต้อง");
     if (from > to) return fail("วันเริ่มต้องไม่เกินวันสิ้นสุด");
   }
 
-  const request = { facilityId, from, to };
-  const expected = await countFacilityUsage(request);
-  if (expected === 0) {
-    return fail("ไม่มีข้อมูลในเงื่อนไขที่เลือก จึงไม่มีอะไรให้ล้าง");
+  let result;
+  try {
+    result = await purgeFacilityUsage({
+      facilityId: facility.id, from, to,
+      audit: { requestId, actorId: user.userId, actorLabel: user.email, ip: clientIp(await headers()) },
+    });
+  } catch (error) {
+    if (error instanceof AgentAuthError) return fail(error.message);
+    throw error;
   }
-
-  const result = await purgeFacilityUsage(request);
-
-  await writeAudit({
-    actorType: "USER",
-    actorId: user.userId,
-    actorLabel: user.email,
-    action: "FACILITY_DATA_PURGE",
-    resource: "drug_usage",
-    resourceId: facilityId,
-    facilityId,
-    ip: clientIp(await headers()),
-    metadata: { from, to, deletedRows: result.deletedRows, watermark: result.watermarkResetTo },
-  });
 
   revalidatePath("/admin/facilities");
   revalidatePath("/dashboard");
 
   const window = from ? `ช่วง ${from} ถึง ${to}` : "ทั้งหมด";
-  const rerun = result.watermarkResetTo
-    ? `Agent จะดึงข้อมูลตั้งแต่ ${result.watermarkResetTo} ใหม่ในรอบถัดไป`
-    : "Agent จะดึงข้อมูลใหม่ทั้งหมดในรอบถัดไป";
   return {
-    success: `ล้างข้อมูล ${facility.name} ${window} แล้ว ${formatCount(result.deletedRows)} รายการ · ${rerun}`,
+    success: `ล้างข้อมูล ${facility.name} ${window} แล้ว ${formatCount(result.deletedRows)} รายการ · ยกเลิกการใช้งาน batch เดิม ${formatCount(result.invalidatedBatches)} รอบ`,
   };
+}
+
+function isServiceDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || value < "1000-01-02") return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(+parsed) && parsed.toISOString().slice(0, 10) === value;
 }
 
 function formatCount(value: number): string {

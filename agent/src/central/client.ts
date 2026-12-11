@@ -167,8 +167,15 @@ export class CentralClient {
     rangeTo: string | null;
     pcucode: string;
     recordsRead: number;
+    supersedesBatchRef?: string;
+    checkOnly?: boolean;
+    resumeExisting?: boolean;
+    orphanSourceBatchRefs?: string[];
     historicalBackfill?: HistoricalBackfillContext;
-  }): Promise<{ batchId: string; resumed: boolean; uploadChunkSize: number }> {
+  }): Promise<{
+    batchId: string; resumed: boolean; uploadChunkSize: number;
+    supersededBatchRef?: string; checkedOnly?: boolean; alreadyCompleted?: boolean;
+  }> {
     return this.request("POST", "/api/agent/sync/start", body);
   }
 

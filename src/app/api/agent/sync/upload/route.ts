@@ -15,7 +15,6 @@ import { resolveUploadChunkIdentity } from "@/lib/services/idempotent-upload-chu
 import {
   ingestIdempotentUsageChunk,
   ingestUsageRecords,
-  upsertDrugMaster,
   UPLOAD_CHUNK_SIZE,
 } from "@/lib/services/sync";
 
@@ -105,16 +104,13 @@ export const POST = withAgent(schema, async ({ agent, body }) => {
     return apiError(409, "BATCH_CLOSED", "Sync batch is already completed");
   }
 
-  if (body.drugs?.length) {
-    await upsertDrugMaster(agent, body.drugs, body.sourceVersion);
-  }
-
   const result = await ingestUsageRecords({
     agent,
     batchId: batch.id,
     pcucode: body.pcucode,
     sourceVersion: body.sourceVersion,
     records: body.records,
+    drugs: body.drugs,
   });
 
   return NextResponse.json(result);

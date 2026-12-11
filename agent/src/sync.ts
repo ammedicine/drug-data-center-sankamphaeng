@@ -50,7 +50,7 @@ import {
 } from "./update-command";
 import { requestUpdateTaskRun } from "./updater";
 import { log } from "./logger";
-import { OfflineQueue } from "./queue/queue";
+import { OfflineQueue, type QueuedChunk } from "./queue/queue";
 import {
   applyGlobalSyncStartDatePolicy,
   globalSyncStartDateHeartbeatReport,
@@ -63,6 +63,7 @@ import {
 } from "./historical-backfill";
 import {
   NormalSyncRecoveryStore,
+  coversRecovery,
   legacyRecoveryManifest,
   type NormalSyncRecoveryManifest,
 } from "./recovery";
@@ -96,6 +97,8 @@ const UPLOAD_BACKOFF_MS = 2000;
 
 export interface SyncOptions {
   mode: SyncMode;
+  explicitManual?: boolean;
+  manualBatchRef?: string;
   from?: string | null;
   to?: string | null;
   /** extract and queue, but do not upload (used by `doctor --dry-run`) */
@@ -389,12 +392,11 @@ export class SyncRunner {
     pipeline: { producerDone: boolean; uploaderStalled: boolean },
     delivered: { accepted: number; rejected: number },
     onlyBatchRef?: string,
+    allowPausedHistorical = false,
   ): Promise<void> {
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-    const pending = () => onlyBatchRef
-      ? this.queue.list("PENDING").filter((chunk) => chunk.batchRef === onlyBatchRef).length
-      : this.queue.count("PENDING");
+    const pending = () => this.queue.count("PENDING", onlyBatchRef);
     while (!pipeline.producerDone || pending() > 0) {
       const depth = pending();
       this.telemetry.peakQueueChunks = Math.max(this.telemetry.peakQueueChunks, depth);
@@ -403,7 +405,7 @@ export class SyncRunner {
         continue;
       }
 
-      const flushed = await this.flushQueue(onlyBatchRef, Boolean(onlyBatchRef));
+      const flushed = await this.flushQueue(onlyBatchRef, allowPausedHistorical);
       delivered.accepted += flushed.accepted;
       delivered.rejected += flushed.rejected;
 
@@ -434,11 +436,12 @@ export class SyncRunner {
   private async awaitQueueSpace(pipeline: {
     producerDone: boolean;
     uploaderStalled: boolean;
-  }): Promise<void> {
-    if (this.queue.count("PENDING") < MAX_PENDING_CHUNKS) return;
+  }, onlyBatchRef?: string): Promise<void> {
+    const depth = () => this.queue.count("PENDING", onlyBatchRef);
+    if (depth() < MAX_PENDING_CHUNKS) return;
 
     const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-    while (this.queue.count("PENDING") > RESUME_PENDING_CHUNKS) {
+    while (depth() > RESUME_PENDING_CHUNKS) {
       if (pipeline.uploaderStalled) return;
       await sleep(UPLOAD_IDLE_MS);
     }
@@ -451,9 +454,10 @@ export class SyncRunner {
   ): Promise<{ accepted: number; rejected: number; remaining: number }> {
     let accepted = 0;
     let rejected = 0;
+    const held = this.recovery.heldBatchRefs();
 
     for (const chunk of this.queue.list("PENDING")) {
-      if (onlyBatchRef && chunk.batchRef !== onlyBatchRef) continue;
+      if (held.has(chunk.batchRef) || (onlyBatchRef && chunk.batchRef !== onlyBatchRef)) continue;
       // Between chunks, never inside one. A pause that arrives mid-upload lets
       // the current atomic unit finish and stops before the next: the queue
       // stays coherent, nothing is half-delivered, and what is left on disk is
@@ -531,10 +535,12 @@ export class SyncRunner {
             sample: result.rejects.slice(0, 3),
           });
         }
-        this.queue.ack(chunk);
+        this.queue.ack(chunk, result.rejected);
       } catch (error) {
         const permanent = error instanceof CentralApiError && error.permanent;
-        const message = error instanceof Error ? error.message : String(error);
+        const message = error instanceof CentralApiError && error.code === "BATCH_INVALIDATED"
+          ? `BATCH_INVALIDATED: ${error.message}`
+          : error instanceof Error ? error.message : String(error);
         this.queue.fail(prepared, message, permanent);
         log.error("chunk upload failed", {
           batchRef: chunk.batchRef,
@@ -558,9 +564,8 @@ export class SyncRunner {
       }
     }
 
-    const remaining = onlyBatchRef
-      ? this.queue.list("PENDING").filter((chunk) => chunk.batchRef === onlyBatchRef).length
-      : this.queue.count("PENDING");
+    const remaining = onlyBatchRef ? this.queue.count("PENDING", onlyBatchRef) :
+      this.queue.list("PENDING").filter((chunk) => !held.has(chunk.batchRef)).length;
     return { accepted, rejected, remaining };
   }
 
@@ -571,7 +576,27 @@ export class SyncRunner {
    * rows parked in failed/ that no amount of retrying can move.
    */
   async recoverOrphanChunks(): Promise<{ recovered: number; batchRef: string | null }> {
-    const stuck = this.queue.list("FAILED");
+    const held = this.recovery.heldBatchRefs();
+    const failed = this.queue.list("FAILED").filter((chunk) => !held.has(chunk.batchRef));
+    if (!failed.length) return { recovered: 0, batchRef: null };
+    if (!(await this.client.config()).safeSyncRecovery) {
+      throw new Error("Central does not support safe orphan recovery checks");
+    }
+    const stuck: QueuedChunk[] = [];
+    for (const chunk of failed) {
+      if (chunk.lastError?.startsWith("BATCH_INVALIDATED:")) continue;
+      try {
+        const result = await this.client.startSync({
+          batchRef: chunk.batchRef, mode: "RETRY", pcucode: chunk.pcucode,
+          rangeFrom: null, rangeTo: null, recordsRead: 0, checkOnly: true,
+        });
+        if (result.checkedOnly !== true) throw new Error("Central does not support safe orphan recovery checks");
+      } catch (error) {
+        if (error instanceof CentralApiError && error.code === "BATCH_INVALIDATED") continue;
+        if (!(error instanceof CentralApiError && error.code === "BATCH_NOT_FOUND")) throw error;
+      }
+      stuck.push(chunk);
+    }
     if (!stuck.length) return { recovered: 0, batchRef: null };
 
     const pcucode = stuck[0].pcucode;
@@ -591,6 +616,7 @@ export class SyncRunner {
           rangeTo: dates[dates.length - 1] ?? null,
           pcucode,
           recordsRead: records,
+          orphanSourceBatchRefs: [...new Set(stuck.map((chunk) => chunk.batchRef))],
         }),
       { label: "recovery batch" },
     );
@@ -598,7 +624,7 @@ export class SyncRunner {
     let sequence = 0;
     for (const chunk of stuck) this.queue.rehome(chunk, batchRef, ++sequence);
 
-    const flushed = await this.flushQueue();
+    const flushed = await this.flushQueue(batchRef);
     await withRetry(
       () =>
         this.client.completeSync({
@@ -701,14 +727,38 @@ export class SyncRunner {
       }
 
       const extractor = new UsageExtractor(db, mapping);
+      const manual = Boolean(options.explicitManual && !options.historicalBackfill && !options.dryRun);
       let recovery = options.historicalBackfill ? null : this.recovery.load();
-      if (!recovery && !options.historicalBackfill && this.queue.count("PENDING") > 0) {
-        recovery = legacyRecoveryManifest(
-          loadStatus(),
-          this.queue.list("PENDING"),
-          this.queue.count("FAILED"),
-        );
+      let deferred = options.historicalBackfill ? [] : this.recovery.deferred();
+      const held = new Set(deferred.map((candidate) => candidate.batchRef));
+      const eligiblePending = !recovery && !options.historicalBackfill
+        ? this.queue.list("PENDING").filter((chunk) => !held.has(chunk.batchRef)) : [];
+      if (eligiblePending.length) {
+        try {
+          recovery = legacyRecoveryManifest(
+            loadStatus(), eligiblePending,
+            this.queue.list("FAILED").filter((chunk) => !held.has(chunk.batchRef)).length,
+          );
+        } catch (error) {
+          // A manual request may proceed in its own batch with ambiguous legacy
+          // files left untouched. Automatic recovery still requires exact evidence.
+          if (!manual) throw error;
+        }
         if (recovery) this.recovery.save(recovery);
+      }
+      const sameManual = (candidate: NormalSyncRecoveryManifest) => Boolean(candidate.pcucode === pcucode &&
+        candidate.explicitManual && !candidate.invalidated &&
+        (options.manualBatchRef ? candidate.batchRef === options.manualBatchRef :
+          !candidate.batchRef.startsWith("WEB-") &&
+          (options.from && options.to
+            ? candidate.rangeFrom === options.from && candidate.rangeTo === options.to
+            : candidate.mode === options.mode)));
+      let displaced: NormalSyncRecoveryManifest | undefined;
+      if (manual && recovery && !sameManual(recovery)) {
+        this.recovery.defer(recovery);
+        displaced = recovery;
+        deferred = [recovery, ...deferred];
+        recovery = null;
       }
       const resumingExistingBatch = Boolean(recovery);
       // Memoised so a mode that does need the bounds still pays for them once.
@@ -744,7 +794,7 @@ export class SyncRunner {
       // explicitly - MANUAL_RANGE, a repair, a first full read - is read as
       // asked, because the reason for asking is usually that what is stored
       // for those days is not trusted, and counts alone would not show that.
-      const maySkip = !recovery && (options.skipMatchingMonths ?? options.mode === "INCREMENTAL");
+      const maySkip = !manual && !recovery && (options.skipMatchingMonths ?? options.mode === "INCREMENTAL");
       const range = maySkip
         ? await this.narrowToMissing(extractor, pcucode, requested)
         : requested;
@@ -809,7 +859,9 @@ export class SyncRunner {
       }
 
       const recordsRead = recovery?.recordsRead ?? await extractor.countUsage(pcucode, range.from, range.to);
-      const batchRef = recovery?.batchRef ?? options.historicalBackfill?.batchRef ?? nextBatchRef();
+      const batchRef = recovery?.batchRef ?? options.historicalBackfill?.batchRef ?? options.manualBatchRef ?? nextBatchRef();
+      const scopedBatch = manual || recovery || deferred.length > 0 || options.historicalBackfill
+        ? batchRef : undefined;
       const recoveryEvidence = loadStatus();
 
       writeStatus({
@@ -834,8 +886,8 @@ export class SyncRunner {
         recordsExtracted: 0,
         recordsQueued: 0,
         recordsUploaded: 0,
-        recordsAccepted: 0,
-        recordsRejected: 0,
+        recordsAccepted: recoveryEvidence.batchRef === batchRef ? recoveryEvidence.recordsAccepted : 0,
+        recordsRejected: recoveryEvidence.batchRef === batchRef ? recoveryEvidence.recordsRejected : 0,
         syncStartedAt: new Date().toISOString(),
         lastProgressAt: new Date().toISOString(),
       });
@@ -864,13 +916,19 @@ export class SyncRunner {
             verifiedThrough: clampToToday(range === requested ? range.to : requested.to),
             phase: "UPLOADING",
             createdAt: new Date().toISOString(),
+            ...(manual ? {
+              explicitManual: true,
+              supersedesBatchRef: (displaced?.pcucode === pcucode ? displaced :
+                deferred.find((candidate) => candidate.pcucode === pcucode && coversRecovery(range, candidate)) ??
+                deferred.find((candidate) => candidate.pcucode === pcucode))?.batchRef,
+            } : {}),
           } satisfies NormalSyncRecoveryManifest;
           // Persist the batch identity before the first Central request. If
           // sync/start commits but its response is lost, restart must retry
           // this exact batchRef rather than inventing a second batch.
           this.recovery.save(recovery);
         }
-        await withRetry(
+        const started = await withRetry(
           () =>
             this.client.startSync({
               batchRef,
@@ -879,10 +937,26 @@ export class SyncRunner {
               rangeTo: range.to,
               pcucode,
               recordsRead,
+              supersedesBatchRef: recovery?.supersedesBatchRef,
+              ...(manual || recovery?.explicitManual ? { resumeExisting: resumingExistingBatch } : {}),
               ...(options.historicalBackfill ? { historicalBackfill: options.historicalBackfill } : {}),
             }),
           { label: "sync start", stopOnSyncPaused: !options.historicalBackfill },
-        );
+        ).catch((error: unknown) => {
+          if (recovery && error instanceof CentralApiError &&
+              (error.code === "BATCH_INVALIDATED" || error.code === "MANUAL_REQUEST_CHANGED")) {
+            this.recovery.save({ ...recovery, invalidated: true });
+          }
+          throw error;
+        });
+        if (manual && !resumingExistingBatch && started.alreadyCompleted) {
+          this.recovery.clear();
+          return { batchRef, mode: options.mode, rangeFrom: range.from, rangeTo: range.to,
+            recordsRead, recordsSent: 0, accepted: 0, rejected: 0, pendingChunks: 0, reconciliation: null };
+        }
+        if (recovery?.supersedesBatchRef && started.supersededBatchRef !== recovery.supersedesBatchRef) {
+          throw new Error("Central did not confirm supersession; preserved previous recovery");
+        }
       }
 
       // 1. Extract + queue. Nothing is uploaded before it is durable on disk.
@@ -924,11 +998,13 @@ export class SyncRunner {
         .list("PENDING")
         .filter((chunk) => chunk.batchRef === batchRef)
         .reduce((sum, chunk) => sum + chunk.records.length, 0);
+      const durableRows = resumingExistingBatch ? this.queue.durableCoverage(batchRef).rows : 0;
       const extractionAlreadyDurable = Boolean(
         resumingExistingBatch &&
           recovery &&
           (recovery.phase === "COMPLETING" ||
-            recoveryEvidence.recordsAccepted + recoveryEvidence.recordsRejected + pendingRecoveryRows ===
+            durableRows === recovery.recordsRead ||
+            (recoveryEvidence.batchRef === batchRef ? recoveryEvidence.recordsAccepted + recoveryEvidence.recordsRejected : 0) + pendingRecoveryRows ===
               recovery.recordsRead),
       );
       extractStartedAt = Date.now();
@@ -936,40 +1012,38 @@ export class SyncRunner {
       const delivered = { accepted: 0, rejected: 0 };
       const uploader = options.dryRun
         ? Promise.resolve()
-        : this.consumeQueue(pipeline, delivered, options.historicalBackfill?.batchRef);
+        : this.consumeQueue(pipeline, delivered, scopedBatch, Boolean(options.historicalBackfill));
 
-      if (!extractionAlreadyDurable) {
-        recordsSent = 0;
-        for await (const page of extractor.streamUsage(
-          pcucode,
-          range.from,
-          range.to,
-          EXTRACT_PAGE_SIZE,
-        )) {
-        // Stop reading JHCIS at the next page boundary. A สถานบริการ that has
-        // just been paused should not have its database walked for another
-        // twenty minutes producing rows the centre will refuse.
-        if (!options.historicalBackfill && shouldStopForPause()) {
-          beginPauseHandover();
-          log.info("หยุดอ่านข้อมูลจาก JHCIS ตามคำสั่งผู้ดูแลระบบ");
-          break;
+      try {
+        if (extractionAlreadyDurable && recovery?.phase !== "COMPLETING") {
+          // The process may have exited after writing its last chunk, before
+          // it persisted the extracted count in the manifest.
+          recordsSent = recordsRead;
         }
-        for (const record of page) {
-          buffer.push(record);
-          if (buffer.length >= DEFAULT_CHUNK_SIZE) {
-            flushBuffer();
-            // Checked per chunk, not per page: one page covers 400 visits and
-            // can carry several thousand rows, so waiting until the end of a
-            // page let the queue run to 22 chunks against a limit of 12.
-            if (!options.dryRun) await this.awaitQueueSpace(pipeline);
+        if (!extractionAlreadyDurable) {
+          recordsSent = 0;
+          for await (const page of extractor.streamUsage(pcucode, range.from, range.to, EXTRACT_PAGE_SIZE)) {
+            // Stop at a page boundary before producing any more chunks.
+            if (!options.historicalBackfill && shouldStopForPause()) {
+              beginPauseHandover();
+              log.info("หยุดอ่านข้อมูลจาก JHCIS ตามคำสั่งผู้ดูแลระบบส่วนกลาง");
+              break;
+            }
+            for (const record of page) {
+              buffer.push(record);
+              if (buffer.length >= DEFAULT_CHUNK_SIZE) {
+                flushBuffer();
+                if (!options.dryRun) await this.awaitQueueSpace(pipeline, scopedBatch);
+              }
+            }
           }
+          flushBuffer();
         }
-        }
-        flushBuffer();
+      } finally {
+        extractEndedAt = Date.now();
+        pipeline.producerDone = true;
+        await uploader;
       }
-      extractEndedAt = Date.now();
-      pipeline.producerDone = true;
-      await uploader;
       if (recovery && !options.historicalBackfill) {
         recovery = { ...recovery, recordsSent, phase: "UPLOADING" };
         this.recovery.save(recovery);
@@ -1027,7 +1101,7 @@ export class SyncRunner {
       //    what the uploader already delivered plus whatever this last pass
       //    manages, so accepted and rejected count every row once.
       const drained = await this.flushQueue(
-        options.historicalBackfill?.batchRef,
+        scopedBatch,
         Boolean(options.historicalBackfill),
       );
       const flushed = {
@@ -1075,8 +1149,11 @@ export class SyncRunner {
           from: range.from,
           to: range.to,
           expected: recordsRead,
-          rejected: flushed.rejected,
-          repair: !options.historicalBackfill && !resumingExistingBatch,
+          rejected: Math.max(
+            flushed.rejected + (recoveryEvidence.batchRef === batchRef ? recoveryEvidence.recordsRejected : 0),
+            this.queue.durableCoverage(batchRef).rejected,
+          ),
+          repair: !options.historicalBackfill && !resumingExistingBatch && !recovery?.explicitManual,
         });
       }
 
@@ -1182,6 +1259,15 @@ export class SyncRunner {
           lastSyncAt: new Date().toISOString(),
         });
         if (recovery) {
+          if (recovery.supersedesBatchRef) {
+            const superseded = deferred.find((candidate) => candidate.batchRef === recovery?.supersedesBatchRef);
+            // A narrower or disjoint command replaces execution, but only
+            // verified full coverage authorizes deletion of the parked data.
+            if (superseded?.pcucode === pcucode && coversRecovery(range, superseded)) {
+              this.queue.discardSupersededBatch(superseded.batchRef, range);
+              this.recovery.clearDeferred(superseded.batchRef);
+            }
+          }
           this.recovery.clear();
           this.queue.clearReceipts(batchRef);
         }

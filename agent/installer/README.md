@@ -55,6 +55,12 @@ component ที่ซ่อมจะถูกวางใน staging; updater �
 รุ่นเผยแพร่ปัจจุบันคือ v1.1.20 ซึ่งแก้ PAUSED GUI control-card crash และคง controlled-update,
 manifest trust-chain, readiness/repair และ state/queue preservation ของ v1.1.19 ทั้งหมด
 
+v1.1.21 เป็น release candidate สำหรับ Purge / Sync Recovery. สร้างด้วย
+`.\installer\build.ps1 -Version 1.1.21` และตรวจ SHA-256 ของ installer, manifest และทุก
+component ก่อน review. เตรียม Central และ migration 0017 ก่อน rollout Agent รุ่นนี้.
+การทดสอบ Inno upgrade จริงต้องอยู่ใน Windows VM/Sandbox แยก เพราะ installer ใช้ AppId,
+Scheduled Task และ ProgramData ของเครื่องร่วมกัน แม้กำหนด `/DIR` เป็นโฟลเดอร์อื่น.
+
 การอัปเกรดต้องคง AppId ของ installer และเก็บ `%ProgramData%\SDCAgent` ไว้ทั้งหมด ซึ่งรวม
 credential, enrollment, facility/Agent identity, settings, watermark, queue/failed/quarantine,
 normal-sync recovery manifest/receipts, historical backfill context, updater และ pause state

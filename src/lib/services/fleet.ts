@@ -203,6 +203,7 @@ export async function listFleet(): Promise<FleetAgentRow[]> {
       queueTelemetryAt: agents.queueTelemetryAt,
       syncRequestedAt: agents.syncRequestedAt,
       syncRequestedFrom: agents.syncRequestedFrom,
+      manualSyncBatchRef: agents.manualSyncBatchRef,
       syncRequestedTo: agents.syncRequestedTo,
       lastSyncAt: agents.lastSyncAt,
       updateState: agents.updateState,
@@ -275,7 +276,7 @@ export async function listFleet(): Promise<FleetAgentRow[]> {
     });
     const request = latestRequest.get(r.agentId) ?? null;
     const hasManualRequest = Boolean(
-      r.syncRequestedFrom || r.syncRequestedTo ||
+      r.manualSyncBatchRef || r.syncRequestedFrom || r.syncRequestedTo ||
       (r.syncRequestedAt && (!r.lastSyncAt || r.syncRequestedAt > r.lastSyncAt)),
     );
     const backfillReadiness = evaluateGlobalSyncBackfillReadiness({

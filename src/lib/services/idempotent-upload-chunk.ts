@@ -9,6 +9,7 @@ import {
   type SyncUploadResponse,
 } from "@/lib/shared/canonical";
 import { and, eq, sql } from "drizzle-orm";
+import { assertBatchValid, assertUsageInsideBatch, lockSyncFacility } from "./sync-invalidation";
 
 export type UploadChunkReceiptStatus = "PROCESSING" | "COMPLETED";
 
@@ -17,6 +18,9 @@ export interface UploadChunkBatch {
   agentId: string;
   facilityId: string;
   status: "STARTED" | "UPLOADING" | "COMPLETED" | "FAILED" | "ABORTED";
+  invalidatedReason?: string | null;
+  rangeFrom?: string | null;
+  rangeTo?: string | null;
 }
 
 export interface UploadChunkReceipt {
@@ -30,7 +34,7 @@ export interface UploadChunkReceipt {
 
 export interface IdempotentUploadChunkTransaction<TContext> {
   context: TContext;
-  findBatch(agentId: string, batchRef: string): Promise<UploadChunkBatch | null>;
+  findBatch(agentId: string, batchRef: string, facilityId: string): Promise<UploadChunkBatch | null>;
   claimReceipt(input: {
     agentId: string;
     batchId: string;
@@ -125,14 +129,17 @@ export function createIdempotentUploadChunkProcessor<TContext>(
         batchRef: string;
         chunkRef: string;
         payloadSha256: string;
+        records?: DrugUsageRecord[];
       },
       processOnce: (context: TContext, batchId: string) => Promise<SyncUploadResponse>,
     ): Promise<SyncUploadResponse> {
       validateIdentity(input.chunkRef, input.payloadSha256);
 
       return store.transaction(async (transaction) => {
-        const batch = await transaction.findBatch(input.agent.agentId, input.batchRef);
+        const batch = await transaction.findBatch(input.agent.agentId, input.batchRef, input.agent.facilityId);
         if (!batch || batch.facilityId !== input.agent.facilityId) throw new ChunkBatchAccessError();
+        assertBatchValid(batch);
+        if (input.records) assertUsageInsideBatch(batch, input.records);
 
         const claim = await transaction.claimReceipt({
           agentId: input.agent.agentId,
@@ -168,13 +175,17 @@ const drizzleUploadChunkStore: IdempotentUploadChunkStore<UploadChunkDatabaseTra
     return db.transaction(async (tx) =>
       work({
         context: tx,
-        findBatch: async (agentId, batchRef) => {
+        findBatch: async (agentId, batchRef, facilityId) => {
+          await lockSyncFacility(tx, facilityId);
           const [row] = await tx
             .select({
               id: syncBatches.id,
               agentId: syncBatches.agentId,
               facilityId: syncBatches.facilityId,
               status: syncBatches.status,
+              invalidatedReason: syncBatches.invalidatedReason,
+              rangeFrom: syncBatches.rangeFrom,
+              rangeTo: syncBatches.rangeTo,
             })
             .from(syncBatches)
             .where(and(eq(syncBatches.agentId, agentId), eq(syncBatches.batchRef, batchRef)))
