@@ -1,7 +1,7 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
-import { ChevronUp, Plus } from "lucide-react";
+import { useActionState, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { CalendarDays, ChevronUp, Ellipsis, Plus, X } from "lucide-react";
 import { useFormStatus } from "react-dom";
 
 import { Button, Field, Notice, inputClass } from "@/components/ui/primitives";
@@ -32,11 +32,13 @@ function Submit({
   label,
   variant = "primary",
   block = false,
+  accessibleLabel,
 }: {
   label: string;
   variant?: "primary" | "secondary" | "danger";
   /** stretch to the container, so buttons stacked in a cell share one width */
   block?: boolean;
+  accessibleLabel?: string;
 }) {
   const { pending } = useFormStatus();
   return (
@@ -44,6 +46,8 @@ function Submit({
       type="submit"
       variant={variant}
       disabled={pending}
+      data-agent-action-pending={pending}
+      aria-label={pending ? "กำลังบันทึก..." : accessibleLabel}
       size="sm"
       className={block ? "w-full justify-center" : undefined}
     >
@@ -72,6 +76,55 @@ function TokenPanel({ state }: { state: ActionState }) {
         ลงทะเบียนกับระบบศูนย์กลาง · <span className="font-medium">ห้ามส่งผ่านช่องทางสาธารณะ</span>
       </p>
     </div>
+  );
+}
+
+function AgentDialog({ open, title, onClose, children }: {
+  open: boolean;
+  title: string;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+
+  useEffect(() => {
+    const element = dialog.current;
+    if (open && element && !element.open) element.showModal();
+    if (!open && element?.open) element.close();
+  }, [open]);
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-labelledby={heading}
+      onClose={onClose}
+      className="m-auto max-h-[85dvh] w-[calc(100%_-_2rem)] max-w-md overflow-y-auto whitespace-normal rounded-xl border border-line bg-surface p-0 text-left text-ink shadow-xl backdrop:bg-slate-950/40"
+    >
+      <div className="flex items-start justify-between gap-3 border-b border-line px-4 py-3">
+        <h3 id={heading} className="min-w-0 break-words pt-1 text-sm font-semibold">{title}</h3>
+        <Button
+          variant="secondary"
+          size="sm"
+          aria-label="ปิด"
+          className="shrink-0"
+          onClick={() => dialog.current?.close()}
+        >
+          <X aria-hidden className="size-4" />
+        </Button>
+      </div>
+      <div className="space-y-3 p-4">{children}</div>
+    </dialog>
+  );
+}
+
+function ActionFeedbackDialog({ state, title }: { state: ActionState; title: string }) {
+  const [dismissed, setDismissed] = useState<ActionState>();
+  const visible = state !== dismissed && Boolean(state.error || state.success || state.enrollmentToken);
+  return (
+    <AgentDialog open={visible} title={title} onClose={() => setDismissed(state)}>
+      {visible ? <><Feedback state={state} /><TokenPanel state={state} /></> : null}
+    </AgentDialog>
   );
 }
 
@@ -157,8 +210,7 @@ export function AgentForm({
   return (
     <form action={action} className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <div className="sm:col-span-2 lg:col-span-4 space-y-3">
-        <Feedback state={state} />
-        <TokenPanel state={state} />
+        <ActionFeedbackDialog state={state} title="ลงทะเบียน Agent ใหม่" />
       </div>
       <Field label="สถานบริการ">
         <select name="facilityId" required className={inputClass}>
@@ -229,12 +281,15 @@ export function AgentRevokeForm({ agentId }: { agentId: string }) {
   );
 }
 
-export function SyncNowForm({ agentId }: { agentId: string }) {
+function SyncNowForm({ agentId, agentName, range = false }: {
+  agentId: string;
+  agentName: string;
+  range?: boolean;
+}) {
   const [state, action] = useActionState<ActionState, FormData>(requestSyncAction, {});
-  const [pickRange, setPickRange] = useState(false);
 
   return (
-    <div className="space-y-2">
+    <>
       <form action={action} className="space-y-2">
         <input type="hidden" name="agentId" value={agentId} />
 
@@ -242,42 +297,134 @@ export function SyncNowForm({ agentId }: { agentId: string }) {
             is what is wanted almost every time. The window is for the case it
             cannot handle by itself: a period already delivered but known to be
             wrong, which an incremental run would never look at again. */}
-        {pickRange ? (
-          <div className="flex flex-wrap items-end gap-2">
-            <label className="text-xs text-muted">
-              ตั้งแต่วันที่รับบริการ
-              <input type="date" name="from" required className={`${inputClass} mt-1`} />
+        {range ? (
+          <div className="grid min-w-0 grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block min-w-0 text-xs text-muted">
+              <span className="mb-1.5 block font-medium">ตั้งแต่วันที่รับบริการ</span>
+              <input type="date" name="from" required className={`${inputClass} block min-w-0 max-w-full`} />
             </label>
-            <label className="text-xs text-muted">
-              ถึงวันที่รับบริการ
-              <input type="date" name="to" required className={`${inputClass} mt-1`} />
+            <label className="block min-w-0 text-xs text-muted">
+              <span className="mb-1.5 block font-medium">ถึงวันที่รับบริการ</span>
+              <input type="date" name="to" required className={`${inputClass} block min-w-0 max-w-full`} />
             </label>
           </div>
         ) : null}
 
-        <Submit label={pickRange ? "ซิงก์ตามช่วงที่เลือก" : "สั่งซิงก์เดี๋ยวนี้"} block />
-        <button
-          type="button"
-          onClick={() => setPickRange((value) => !value)}
-          className="w-full text-right text-[11.5px] text-muted transition-colors duration-150 hover:text-brand"
-        >
-          {pickRange ? "ยกเลิกการเลือกช่วง" : "เลือกช่วงวันที่..."}
-        </button>
+        <Submit label={range ? "ซิงก์ตามช่วงที่เลือก" : "สั่งซิงก์เดี๋ยวนี้"} />
       </form>
-      <Feedback state={state} />
-    </div>
+      {range ? <Feedback state={state} /> : <ActionFeedbackDialog state={state} title={agentName} />}
+    </>
   );
 }
 
-export function VerifyDataForm({ agentId }: { agentId: string }) {
+function VerifyDataForm({ agentId, agentName }: { agentId: string; agentName: string }) {
   const [state, action] = useActionState<ActionState, FormData>(requestVerifyAction, {});
   return (
-    <div className="space-y-2">
+    <>
       <form action={action}>
         <input type="hidden" name="agentId" value={agentId} />
-        <Submit label="ตรวจสอบความครบถ้วน" variant="secondary" block />
+        <Submit label="ตรวจข้อมูล" accessibleLabel="ตรวจสอบความครบถ้วน" variant="secondary" />
       </form>
-      <Feedback state={state} />
+      <ActionFeedbackDialog state={state} title={agentName} />
+    </>
+  );
+}
+
+const AGENT_ACTION_LABELS = {
+  range: "เลือกช่วงวันที่",
+  token: "ออก token ใหม่",
+  revoke: "ถอนสิทธิ์",
+  delete: "ลบออกจากระบบ",
+} as const;
+
+export function AgentRowActions({ agentId, agentName, disabled = false, mode }: {
+  agentId: string;
+  agentName: string;
+  disabled?: boolean;
+  mode: "manage" | "sync";
+}) {
+  const [panel, setPanel] = useState<keyof typeof AGENT_ACTION_LABELS | null>(null);
+  const menuId = useId();
+  const menu = useRef<HTMLDivElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const isManage = mode === "manage";
+  const openPanel = (value: keyof typeof AGENT_ACTION_LABELS) => {
+    menu.current?.hidePopover();
+    menuButton.current?.focus();
+    setPanel(value);
+  };
+  if (!isManage && disabled) return null;
+
+  return (
+    <div className={isManage
+      ? "inline-flex items-center justify-end gap-1.5 whitespace-nowrap text-left no-print"
+      : "inline-grid grid-cols-[1fr_auto] items-center justify-end gap-1 whitespace-nowrap text-left no-print xl:inline-flex xl:gap-1.5"}>
+      {!disabled ? <SyncNowForm agentId={agentId} agentName={agentName} /> : null}
+      {isManage ? (
+        <>
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label={`การทำงานเพิ่มเติม · ${agentName}`}
+            popoverTarget={menuId}
+            onClick={(event) => {
+              menuButton.current = event.currentTarget;
+              const rect = event.currentTarget.getBoundingClientRect();
+              if (menu.current) {
+                menu.current.style.left = `${Math.max(8, rect.right - 200)}px`;
+                menu.current.style.top = `${rect.bottom + 160 > window.innerHeight
+                  ? Math.max(8, rect.top - 160)
+                  : rect.bottom + 4}px`;
+              }
+            }}
+          >
+            <Ellipsis aria-hidden className="size-4" />
+          </Button>
+          <div
+            ref={menu}
+            id={menuId}
+            popover="auto"
+            className="fixed inset-auto m-0 w-[200px] rounded-lg border border-line bg-surface p-1.5 text-sm text-ink shadow-lg"
+          >
+            {(disabled ? ["token", "delete"] as const : ["range", "token", "revoke", "delete"] as const)
+              .map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => openPanel(value)}
+                  className={`block w-full rounded-md px-3 py-2 text-left hover:bg-raised focus-visible:bg-raised ${value === "revoke" || value === "delete" ? "text-danger" : ""}`}
+                >
+                  {AGENT_ACTION_LABELS[value]}
+                </button>
+              ))}
+          </div>
+        </>
+      ) : (
+        <>
+          <Button
+            variant="secondary"
+            size="sm"
+            aria-label={`เลือกช่วงวันที่ · ${agentName}`}
+            title="เลือกช่วงวันที่"
+            onClick={() => setPanel("range")}
+          >
+            <CalendarDays aria-hidden className="size-4" />
+          </Button>
+          <div className="col-span-2 justify-self-end">
+            <VerifyDataForm agentId={agentId} agentName={agentName} />
+          </div>
+        </>
+      )}
+      <AgentDialog
+        open={panel !== null}
+        title={panel ? `${AGENT_ACTION_LABELS[panel]} · ${agentName}` : agentName}
+        onClose={() => setPanel(null)}
+      >
+        {panel === "range" ? <SyncNowForm agentId={agentId} agentName={agentName} range /> : null}
+        {panel === "token" ? <AgentTokenForm agentId={agentId} /> : null}
+        {panel === "revoke" ? <AgentRevokeForm agentId={agentId} /> : null}
+        {panel === "delete" ? <AgentDeleteForm agentId={agentId} agentName={agentName} /> : null}
+      </AgentDialog>
     </div>
   );
 }

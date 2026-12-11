@@ -16,6 +16,7 @@
 import { describe, expect, it } from "vitest";
 
 import { liveSignature, shouldRefresh } from "@/lib/shared/live-signature";
+import { orderAgentsForDisplay } from "@/lib/shared/agent-status";
 
 const HEARTBEAT = new Date("2026-09-08T02:00:00.000Z");
 
@@ -53,6 +54,30 @@ const RUN = {
 };
 
 describe("the first poll after a page is rendered", () => {
+  it("ignores a new array order and still detects progress on the same Agent and batch", () => {
+    const agents = [serverRow(), serverRow({ id: "agent-2" })];
+    const runs = [{ ...RUN, agentId: "agent-1", recordsRead: 1250 }, { ...RUN, agentId: "agent-2", recordsRead: 1250 }];
+    const before = liveSignature({ agents, running: runs });
+    expect(liveSignature({ agents: [...agents].reverse(), running: [...runs].reverse() })).toBe(before);
+    expect(shouldRefresh(before, liveSignature({
+      agents,
+      running: [{ ...runs[0], recordsRead: 1300 }, runs[1]],
+    }))).toBe(true);
+  });
+
+  it("orders facility, Agent name, and Agent ID without reordering the source rows", () => {
+    const rows = [
+      { id: "c", facilityCode: "05957", name: "Agent B", lastHeartbeatAt: HEARTBEAT },
+      { id: "d", facilityCode: "05954", name: "Agent Z", lastHeartbeatAt: null },
+      { id: "b", facilityCode: "05957", name: "Agent A", lastHeartbeatAt: HEARTBEAT },
+      { id: "a", facilityCode: "05957", name: "Agent A", lastHeartbeatAt: null },
+    ];
+    expect(orderAgentsForDisplay(rows).map((row) => row.id)).toEqual(["d", "a", "b", "c"]);
+    expect(rows.map((row) => row.id)).toEqual(["c", "d", "b", "a"]);
+    expect(orderAgentsForDisplay(rows.map((row) => ({ ...row, lastHeartbeatAt: new Date() })).reverse())
+      .map((row) => row.id)).toEqual(["d", "a", "b", "c"]);
+  });
+
   it("CASE A: nothing changed, so nothing is rebuilt", () => {
     // The server had Date objects and the poll has ISO strings. If those did
     // not normalise to the same text, every page load would rebuild itself

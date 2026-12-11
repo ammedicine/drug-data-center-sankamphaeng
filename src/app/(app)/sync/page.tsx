@@ -20,6 +20,7 @@ import {
   resolveFacilityScope,
 } from "@/lib/auth/rbac";
 import { liveSignature } from "@/lib/shared/live-signature";
+import { orderAgentsForDisplay } from "@/lib/shared/agent-status";
 import { ROLE_LABELS } from "@/lib/shared/roles";
 import { lookupLatestAgentRelease } from "@/lib/services/agent-release";
 import {
@@ -29,7 +30,7 @@ import {
   listSyncBatches,
 } from "@/lib/services/monitoring";
 
-import { AgentTokenForm, SyncNowForm, VerifyDataForm } from "../admin/forms";
+import { AgentRowActions, AgentTokenForm } from "../admin/forms";
 
 export const metadata = { title: "สถานะการซิงก์" };
 export const dynamic = "force-dynamic";
@@ -43,13 +44,14 @@ export default async function SyncPage() {
   // every Agent inside the facility scope they already hold server-side.
   const ownAgentsOnly = user.role === "USER" ? user.userId : null;
 
-  const [agentRows, batches, fleet, running, release] = await Promise.all([
+  const [agents, batches, fleet, running, release] = await Promise.all([
     listAgents(scope.facilityIds, ownAgentsOnly),
     listSyncBatches(scope.facilityIds, 50),
     getFleetSummary(scope.facilityIds),
     listRunningBatches(scope.facilityIds),
     lookupLatestAgentRelease(),
   ]);
+  const agentRows = orderAgentsForDisplay(agents);
 
   const enrollable = agentRows.filter((agent) => canManageFacility(user, agent.facilityId));
   const triggerAllowed = canTriggerSync(user);
@@ -69,10 +71,7 @@ export default async function SyncPage() {
     lastError: agent.lastError,
     action:
       triggerAllowed && agent.status !== "DISABLED" ? (
-        <div className="grid min-w-[178px] gap-1.5 sm:grid-cols-2 lg:grid-cols-1 2xl:grid-cols-2">
-          <SyncNowForm agentId={agent.id} />
-          <VerifyDataForm agentId={agent.id} />
-        </div>
+        <AgentRowActions agentId={agent.id} agentName={agent.name} mode="sync" />
       ) : undefined,
   }));
 
@@ -195,6 +194,7 @@ export default async function SyncPage() {
         <SyncPageHeader
           action={
             <LiveStatusBadge
+              protectInteractions
               initialSignature={liveSignature({
                 agents: agentRows.map((agent) => ({ ...agent, status: agent.effectiveStatus })),
                 running,
@@ -212,9 +212,9 @@ export default async function SyncPage() {
           runningSync={<RunningSyncPanel batches={running} />}
         />
       }
-      agents={<AgentDetailsTable agents={agentPresentations} canSeeTechnical={canSeeTechnical} />}
+      agents={<AgentDetailsTable agents={agentPresentations} canSeeTechnical={canSeeTechnical} showActions={triggerAllowed} />}
       setup={
-        <div className="grid items-stretch gap-3 xl:grid-cols-2">
+        <div className="grid items-start gap-3 xl:grid-cols-2">
           {installer}
           {enrollment}
         </div>

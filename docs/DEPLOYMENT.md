@@ -76,6 +76,21 @@ git push        # Vercel build อัตโนมัติ
 - [ ] ตรวจ `/reports/drug-usage` ว่ามีข้อมูล
 - [ ] ทดสอบ facility isolation: ผู้ใช้ รพ.สต. A ใส่ `?facility=<B>` ต้องได้ 403
 
+### Agent UI closeout (2026-12-11)
+
+เจ้าของอนุมัติ preview ของ `/admin/agents` และ `/sync` ตาม
+[ลำดับและการแสดงสถานะ Agent บนเว็บ](SYNC.md#ลำดับและการแสดงสถานะ-agent-บนเว็บ)
+ผลตรวจ Local จากข้อมูลจำลอง ได้แก่ focused tests 19/19, lint, typecheck และ production build ผ่าน
+ตรวจ Chromium ที่ความกว้าง 390, 768, 1366, 1920 และ 2560 px โดยทดสอบตำแหน่งแถวหลัง heartbeat,
+focus และ scroll, ช่วงวันที่และ dialog, การส่ง action ไปยัง Agent ที่เลือก และสิทธิ์ตามบทบาท
+ตรวจบน development preview ใหม่แล้วไม่พบ Next.js issue ที่รายงานซ้ำในรอบนี้
+
+Release นี้เปลี่ยนเฉพาะ Central UI, กลไก refresh ฝั่งหน้าเว็บ และการทดสอบที่เกี่ยวข้อง
+ไม่ต้องเพิ่ม migration, ปรับความถี่ polling, เปลี่ยน workflow หรือเผยแพร่ Agent รุ่นใหม่
+สำหรับการตรวจหลัง push ให้เทียบ SHA ของ GitHub main กับ deployment ที่ถือ Production alias
+ตรวจ `/login` และ `/api/time` ว่าตอบสำเร็จ และยืนยันว่าหน้า Agent ยังส่งผู้ไม่ล็อกอินกลับไปหน้า login
+การตรวจ UI หลังล็อกอินอาศัย session ที่ได้รับอนุญาตและตรวจแบบอ่านอย่างเดียว
+
 ## Purge / Sync Recovery v1.1.21 rollout gate
 
 เกณฑ์ด้านล่างเป็นขั้นตอนที่ใช้ก่อน Phase 3 อ่านผลและงานที่เหลือใน

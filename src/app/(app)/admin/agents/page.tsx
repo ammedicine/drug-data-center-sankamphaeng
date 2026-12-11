@@ -10,16 +10,14 @@ import {
   relativeTime,
 } from "@/components/ui/primitives";
 import { canManageSystem, requireAllFacilityViewer } from "@/lib/auth/rbac";
+import { orderAgentsForDisplay } from "@/lib/shared/agent-status";
 import { listFacilityOptions } from "@/lib/services/facilities";
 import { getFleetSummary, listAgents } from "@/lib/services/monitoring";
 
 import {
   AgentForm,
-  AgentDeleteForm,
-  AgentRevokeForm,
-  AgentTokenForm,
+  AgentRowActions,
   CollapsibleForm,
-  SyncNowForm,
 } from "../forms";
 
 export const metadata = { title: "จัดการ Agent" };
@@ -28,11 +26,12 @@ export const dynamic = "force-dynamic";
 export default async function AgentsPage() {
   const user = await requireAllFacilityViewer();
   const canManage = canManageSystem(user);
-  const [rows, facilities, fleet] = await Promise.all([
+  const [agents, facilities, fleet] = await Promise.all([
     listAgents(null),
     listFacilityOptions(null),
     getFleetSummary(null),
   ]);
+  const rows = orderAgentsForDisplay(agents);
 
   return (
     <>
@@ -80,28 +79,34 @@ export default async function AgentsPage() {
         <DataTable
           rowKey={(row) => row.id}
           rows={rows}
+          compact
+          caption="รายการ Agent ทั้งหมด"
+          minWidth={canManage ? 930 : 760}
           emptyTitle="ยังไม่มี Agent"
           emptyDescription="สร้าง Agent แล้วนำ enrollment token ไปติดตั้งที่เครื่องของ รพ.สต."
           columns={[
             {
               key: "agent",
               header: "Agent",
+              width: canManage ? "23%" : "25%",
               render: (row) => (
                 <>
-                  <span className="font-medium text-ink">{row.name}</span>
+                  <span className="block truncate font-medium text-ink" title={row.name}>{row.name}</span>
                   <CellMeta>
-                    {row.facilityCode} · {row.facilityName}
+                    <span className="block truncate" title={row.facilityName}>{row.facilityCode} · {row.facilityName}</span>
                   </CellMeta>
+                  <span className="mt-0.5 block lg:hidden"><StatusBadge status={row.effectiveStatus} /></span>
                 </>
               ),
             },
             {
               key: "host",
               header: "เครื่อง / เวอร์ชัน",
+              width: canManage ? "17%" : "18%",
               render: (row) => (
-                <span className="text-[13px] text-muted">
-                  {row.hostname ?? "-"}
-                  <span className="mt-0.5 block text-xs">
+                <span className="block text-[13px] text-muted">
+                  <span className="block truncate" title={row.hostname ?? undefined}>{row.hostname ?? "-"}</span>
+                  <span className="mt-0.5 block truncate text-xs">
                     agent {row.version ?? "-"} · JHCIS {row.jhcisVersion ?? "-"}
                   </span>
                 </span>
@@ -110,11 +115,14 @@ export default async function AgentsPage() {
             {
               key: "status",
               header: "สถานะ",
+              width: "100px",
+              hideBelow: "lg",
               render: (row) => <StatusBadge status={row.effectiveStatus} />,
             },
             {
               key: "heartbeat",
               header: "Heartbeat",
+              width: "88px",
               render: (row) => (
                 <span className="text-xs text-muted">{relativeTime(row.lastHeartbeatAt)}</span>
               ),
@@ -122,10 +130,11 @@ export default async function AgentsPage() {
             {
               key: "sync",
               header: "ซิงก์สำเร็จล่าสุด",
+              width: "135px",
               render: (row) => (
-                <span className="text-[13px] text-muted">
+                <span className="block whitespace-nowrap text-[12px] text-muted">
                   {formatDateTime(row.lastSuccessfulSyncAt)}
-                  <span className="mt-0.5 block text-xs">
+                  <span className="mt-0.5 block text-[11px]">
                     สำเร็จ {row.syncCount} · ล้มเหลว {row.failedCount}
                   </span>
                 </span>
@@ -136,27 +145,23 @@ export default async function AgentsPage() {
               header: "ข้อผิดพลาดล่าสุด",
               render: (row) =>
                 row.lastError ? (
-                  <span className="block max-w-[240px] truncate text-xs text-danger" title={row.lastError}>
+                  <span className="block truncate text-xs text-danger" title={row.lastError}>
                     {row.lastError}
                   </span>
                 ) : (
                   <span className="text-xs text-muted">-</span>
                 ),
             },
-            {
+            ...(canManage ? [{
               key: "actions",
-              header: "",
-              align: "right",
-              render: (row) =>
-                canManage ? (
-                  <div className="flex flex-col items-end gap-2">
-                    {row.status !== "DISABLED" ? <SyncNowForm agentId={row.id} /> : null}
-                    <AgentTokenForm agentId={row.id} />
-                    {row.status !== "DISABLED" ? <AgentRevokeForm agentId={row.id} /> : null}
-                    <AgentDeleteForm agentId={row.id} agentName={row.name} />
-                  </div>
-                ) : null,
-            },
+              header: "การทำงาน",
+              align: "right" as const,
+              width: "172px",
+              pinRight: true,
+              render: (row: (typeof rows)[number]) => (
+                <AgentRowActions agentId={row.id} agentName={row.name} disabled={row.status === "DISABLED"} mode="manage" />
+              ),
+            }] : []),
           ]}
         />
       </Card>

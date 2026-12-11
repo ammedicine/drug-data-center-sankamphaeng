@@ -5,10 +5,12 @@ import {
   CircleCheckBig,
   Clock3,
   Database,
+  Info,
   RefreshCcw,
   Server,
   TriangleAlert,
   Wifi,
+  X,
 } from "lucide-react";
 import React, { type ReactNode } from "react";
 
@@ -29,7 +31,7 @@ export function SyncWorkspace({
   setup: ReactNode;
 }) {
   return (
-    <div className="space-y-3 pb-6" data-sync-workspace>
+    <div className="space-y-3 pb-6" data-sync-workspace data-agent-live-scope>
       <div data-sync-section="header">{header}</div>
       <div data-sync-section="monitoring">{monitoring}</div>
       <div data-sync-section="agents">{agents}</div>
@@ -272,9 +274,11 @@ export function AgentFleetStatusSummary({
 export function AgentDetailsTable({
   agents,
   canSeeTechnical,
+  showActions = agents.some((agent) => agent.action),
 }: {
   agents: SyncAgentPresentation[];
   canSeeTechnical: boolean;
+  showActions?: boolean;
 }) {
   return (
     <section className="overflow-hidden rounded-[16px] border border-slate-200/85 bg-white shadow-[0_8px_28px_rgba(31,78,112,0.06)]">
@@ -288,37 +292,46 @@ export function AgentDetailsTable({
         </div>
       </div>
       {agents.length ? (
-        <div className="max-h-[540px] overflow-x-auto overflow-y-auto overscroll-contain">
-          <table className="w-full min-w-[1120px] border-collapse text-[11.5px]">
+        <div className="max-h-[540px] overflow-x-auto overflow-y-auto overscroll-contain" tabIndex={0} aria-label="ตารางรายละเอียด Agent">
+          <table className={clsx("w-full table-fixed border-collapse text-[11.5px]", showActions ? "lg:min-w-[945px] xl:min-w-[1040px]" : "lg:min-w-[765px]")}>
             <thead className="sticky top-0 z-10 bg-slate-50 text-left text-[10.5px] font-semibold text-slate-500 shadow-[0_1px_0_rgba(226,232,240,1)]">
               <tr className="border-b border-slate-200">
                 <th className="px-4 py-2.5">Agent / สถานบริการ</th>
-                <th className="px-3 py-2.5">สถานะ</th>
-                <th className="px-3 py-2.5">JHCIS</th>
-                <th className="px-3 py-2.5 text-right">คิวค้างส่ง</th>
-                <th className="px-3 py-2.5">Heartbeat</th>
-                <th className="px-3 py-2.5">ซิงก์สำเร็จล่าสุด</th>
-                <th className="px-3 py-2.5">ข้อมูลล่าสุด</th>
-                <th className="px-4 py-2.5 text-right">การทำงาน</th>
+                <th className="hidden w-[9%] px-2 py-2.5 lg:table-cell">สถานะ</th>
+                <th className="hidden w-[8%] px-2 py-2.5 lg:table-cell">JHCIS</th>
+                <th className="hidden w-[7%] px-2 py-2.5 text-right lg:table-cell">คิวค้างส่ง</th>
+                <th className="hidden w-[9%] px-2 py-2.5 lg:table-cell">Heartbeat</th>
+                <th className="hidden w-[12%] px-2 py-2.5 lg:table-cell">ซิงก์สำเร็จล่าสุด</th>
+                <th className="hidden w-[10%] px-2 py-2.5 lg:table-cell">ข้อมูลล่าสุด</th>
+                <th className={clsx("sticky right-0 z-10 bg-slate-50 px-3 py-2.5 text-right", showActions ? "w-[156px] lg:w-[180px] xl:w-[252px]" : "w-[75px]")}>การทำงาน</th>
               </tr>
             </thead>
             <tbody>
-              {agents.map((agent) => (
-                <tr key={agent.id} className="border-b border-slate-100 align-top last:border-0 hover:bg-blue-50/30">
-                  <td className="px-4 py-2.5">
-                    <p className="font-semibold text-slate-800">{agent.name}</p>
-                    <p className="mt-0.5 text-[10px] text-muted">{agent.facilityCode} · {agent.facilityName}{agent.hostname ? ` · ${agent.hostname}` : ""}</p>
-                    {agent.lastError ? <p className="mt-1 max-w-[280px] truncate text-[10px] text-red-600" title={canSeeTechnical ? agent.lastError : undefined}>{canSeeTechnical ? agent.lastError : "พบปัญหา กรุณาแจ้งผู้ดูแลระบบ"}</p> : null}
-                  </td>
-                  <td className="px-3 py-2.5"><AgentStatusBadge status={agent.effectiveStatus} /></td>
-                  <td className="px-3 py-2.5 text-slate-600">{JHCIS_LINK_LABELS[agent.jhcisState]}</td>
-                  <td className={clsx("numeric px-3 py-2.5 text-right", agent.pendingBatches ? "font-semibold text-amber-700" : "text-slate-500")}>{agent.pendingBatches ? `${formatNumber(agent.pendingBatches)} ชุด` : "ไม่มี"}</td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{relativeTime(agent.lastHeartbeatAt)}</td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{formatDateTime(agent.lastSuccessfulSyncAt)}</td>
-                  <td className="whitespace-nowrap px-3 py-2.5 text-slate-600">{formatDate(agent.lastSyncedVisitDate)}</td>
-                  <td className="px-4 py-2.5 text-right">{agent.action ? <div className="inline-block no-print">{agent.action}</div> : "-"}</td>
-                </tr>
-              ))}
+              {agents.map((agent) => {
+                const error = agent.lastError && (canSeeTechnical ? agent.lastError : "พบปัญหา กรุณาแจ้งผู้ดูแลระบบ");
+                const queue = agent.pendingBatches ? `${formatNumber(agent.pendingBatches)} ชุด` : "ไม่มี";
+                return (
+                  <tr key={agent.id} className="group h-[104px] border-b border-slate-100 align-middle last:border-0 hover:bg-blue-50/30 lg:h-[74px] xl:h-[63px]">
+                    <td className="px-3 py-1 lg:px-4">
+                      <AgentDetailDisclosure agent={agent} error={error} />
+                      <div className="mt-0.5 space-y-0.5 lg:hidden">
+                        <AgentStatusBadge status={agent.effectiveStatus} />
+                        <div className="flex min-h-8 min-w-0 flex-wrap content-start gap-x-2 text-[10px] font-medium leading-4 text-slate-600">
+                          <span className="whitespace-nowrap">JHCIS {JHCIS_LINK_LABELS[agent.jhcisState]}</span>
+                          <span className={clsx("numeric whitespace-nowrap", agent.pendingBatches > 0 && "text-amber-700")}>คิว {queue}</span>
+                        </div>
+                      </div>
+                    </td>
+                    <td className="hidden px-2 py-2 lg:table-cell"><AgentStatusBadge status={agent.effectiveStatus} /></td>
+                    <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{JHCIS_LINK_LABELS[agent.jhcisState]}</td>
+                    <td className={clsx("numeric hidden whitespace-nowrap px-2 py-2 text-right lg:table-cell", agent.pendingBatches ? "font-semibold text-amber-700" : "text-slate-500")}>{queue}</td>
+                    <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{relativeTime(agent.lastHeartbeatAt)}</td>
+                    <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{formatDateTime(agent.lastSuccessfulSyncAt)}</td>
+                    <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{formatDate(agent.lastSyncedVisitDate)}</td>
+                    <td className="sticky right-0 bg-white px-2 py-1 text-right group-hover:bg-blue-50">{agent.action ?? "-"}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -326,6 +339,57 @@ export function AgentDetailsTable({
         <div className="px-5 py-9 text-center text-xs text-muted">ยังไม่มี Agent ในขอบเขตสิทธิ์นี้</div>
       )}
     </section>
+  );
+}
+
+function AgentDetailDisclosure({ agent, error }: { agent: SyncAgentPresentation; error: string | null }) {
+  const id = `sync-agent-detail-${agent.id}`;
+  const facility = `${agent.facilityCode} · ${agent.facilityName}${agent.hostname ? ` · ${agent.hostname}` : ""}`;
+  return (
+    <>
+      <button
+        type="button"
+        popoverTarget={id}
+        aria-label={`ดูรายละเอียด Agent · ${agent.name}`}
+        className="group/details block w-full min-w-0 rounded-sm text-left leading-tight focus-visible:outline-2 focus-visible:outline-brand"
+      >
+        <span className="flex min-w-0 items-center gap-1">
+          <span className="min-w-0 truncate font-semibold text-slate-800 group-hover/details:underline">{agent.name}</span>
+          <Info aria-hidden className="size-3 shrink-0 text-muted" />
+        </span>
+        <span className="block truncate text-[10px] text-muted">{facility}</span>
+        <span className="block h-3.5 truncate text-[10px] leading-[14px] text-red-600">{error}</span>
+      </button>
+      <div
+        id={id}
+        popover="auto"
+        role="dialog"
+        aria-labelledby={`${id}-heading`}
+        className="fixed inset-0 m-auto h-fit max-h-[80dvh] w-[calc(100%_-_2rem)] max-w-sm overflow-auto rounded-xl border border-line bg-surface p-4 text-left text-xs text-ink shadow-xl backdrop:bg-slate-950/25"
+      >
+        <div className="mb-3 flex items-start justify-between gap-2">
+          <h3 id={`${id}-heading`} className="break-words text-sm font-semibold">{agent.name}</h3>
+          <button type="button" popoverTarget={id} popoverTargetAction="hide" aria-label="ปิดรายละเอียด"
+            className="shrink-0 rounded p-1 text-muted hover:bg-raised focus-visible:outline-2 focus-visible:outline-brand">
+            <X aria-hidden className="size-4" />
+          </button>
+        </div>
+        <dl className="space-y-2 leading-relaxed">
+          <div>
+            <dt className="font-semibold">สถานบริการ / เครื่อง</dt>
+            <dd className="[overflow-wrap:anywhere]">{facility}</dd>
+          </div>
+          <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+            <div><dt className="font-semibold">Heartbeat</dt><dd>{relativeTime(agent.lastHeartbeatAt)}</dd></div>
+            <div><dt className="font-semibold">ข้อมูลล่าสุด</dt><dd>{formatDate(agent.lastSyncedVisitDate)}</dd></div>
+            <div className="col-span-2"><dt className="font-semibold">ซิงก์สำเร็จล่าสุด</dt><dd>{formatDateTime(agent.lastSuccessfulSyncAt)}</dd></div>
+          </div>
+          {error ? (
+            <div><dt className="font-semibold">ข้อผิดพลาดล่าสุด</dt><dd className="whitespace-pre-wrap text-danger [overflow-wrap:anywhere]">{error}</dd></div>
+          ) : null}
+        </dl>
+      </div>
+    </>
   );
 }
 
@@ -522,7 +586,7 @@ export function SyncSetupCard({
 }) {
   const Icon = icon === "download" ? Server : Building2;
   return (
-    <section className="flex h-full flex-col overflow-hidden rounded-[14px] border border-slate-200/85 bg-white shadow-[0_6px_20px_rgba(31,78,112,0.045)]">
+    <section className="flex flex-col overflow-hidden rounded-[14px] border border-slate-200/85 bg-white shadow-[0_6px_20px_rgba(31,78,112,0.045)]">
       <div className="flex items-center gap-2.5 border-b border-slate-100 px-4 py-3">
         <span className="inline-flex size-8 items-center justify-center rounded-[10px] bg-slate-100 text-slate-600">
           <Icon aria-hidden className="size-[17px]" />

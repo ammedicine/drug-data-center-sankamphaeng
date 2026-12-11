@@ -11,6 +11,7 @@ export interface Column<T> {
   width?: string;
   /** hide on small screens when the column is secondary detail */
   hideBelow?: "sm" | "md" | "lg";
+  pinRight?: boolean;
   render: (row: T, index: number) => ReactNode;
 }
 
@@ -42,6 +43,7 @@ export function DataTable<T>({
   rowKey,
   caption,
   minWidth = 640,
+  compact = false,
 }: {
   columns: Column<T>[];
   rows: T[];
@@ -50,14 +52,15 @@ export function DataTable<T>({
   rowKey: (row: T, index: number) => string;
   caption?: string;
   minWidth?: number;
+  compact?: boolean;
 }) {
   if (!rows.length) {
     return <EmptyState title={emptyTitle} description={emptyDescription} />;
   }
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full border-collapse text-[13.5px]" style={{ minWidth }}>
+    <div className="overflow-x-auto" tabIndex={compact ? 0 : undefined} aria-label={compact ? caption : undefined}>
+      <table className={clsx("w-full border-collapse text-[13.5px]", compact && "table-fixed")} style={{ minWidth }}>
         {caption ? <caption className="sr-only">{caption}</caption> : null}
         <thead className="sticky top-0 z-10 bg-raised">
           <tr className="border-b border-line">
@@ -70,6 +73,7 @@ export function DataTable<T>({
                   "whitespace-nowrap px-4 py-2.5 text-[12.5px] font-semibold text-muted",
                   alignClass(col.align),
                   col.hideBelow && HIDE_CLASS[col.hideBelow],
+                  col.pinRight && "sticky right-0 z-10 bg-raised",
                 )}
               >
                 {col.header}
@@ -81,16 +85,18 @@ export function DataTable<T>({
           {rows.map((row, index) => (
             <tr
               key={rowKey(row, index)}
-              className="border-b border-hairline transition-colors duration-150 last:border-0 hover:bg-raised"
+              className={clsx("border-b border-hairline transition-colors duration-150 last:border-0 hover:bg-raised", compact && "group h-[74px] lg:h-[70px]")}
             >
               {columns.map((col) => (
                 <td
                   key={col.key}
                   className={clsx(
-                    "px-4 py-2.5 align-middle text-ink",
+                    "align-middle text-ink",
+                    compact ? "px-3 py-1.5" : "px-4 py-2.5",
                     alignClass(col.align),
                     col.align === "right" && "numeric",
                     col.hideBelow && HIDE_CLASS[col.hideBelow],
+                    col.pinRight && "sticky right-0 bg-surface group-hover:bg-raised",
                   )}
                 >
                   {col.render(row, index)}

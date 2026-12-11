@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 
 import {
   LIVE_POLL_HIDDEN_SECONDS,
@@ -172,6 +172,7 @@ export function LiveIndicator({
 export function LiveRefresh({
   router,
   initialSignature,
+  protectInteractions = false,
 }: {
   router: { refresh: () => void };
   /**
@@ -184,17 +185,93 @@ export function LiveRefresh({
    * else changed - and if nothing else ever changed, indefinitely.
    */
   initialSignature?: string | null;
+  protectInteractions?: boolean;
 }) {
   const { snapshot, stale } = useLiveStatus();
   const lastSignature = useRef<string | null>(initialSignature ?? null);
+  const latestSignature = useRef<string | null>(null);
+  const touchingPage = useRef(false);
+  const scrolling = useRef(false);
+  const [refreshing, startRefresh] = useTransition();
+
+  const refreshWhenIdle = useCallback(() => {
+    const next = latestSignature.current;
+    if (next === null) return;
+    if (lastSignature.current === null) {
+      lastSignature.current = next;
+      return;
+    }
+    if (!shouldRefresh(lastSignature.current, next) || refreshing) return;
+
+    if (protectInteractions) {
+      const scope = document.querySelector("[data-agent-live-scope]");
+      const focus = document.activeElement;
+      const editing = focus && scope?.contains(focus) &&
+        focus.matches("input:not([type=button]):not([type=submit]), select, textarea, [contenteditable=true], [role=combobox]");
+      if (touchingPage.current || scrolling.current || editing ||
+        scope?.querySelector("dialog[open], [popover]:popover-open, [data-agent-action-pending=true]")) return;
+    }
+
+    lastSignature.current = next;
+    startRefresh(() => router.refresh());
+  }, [protectInteractions, refreshing, router]);
 
   useEffect(() => {
     if (!snapshot) return;
-    const signature = liveSignature(snapshot);
+    latestSignature.current = liveSignature(snapshot);
+    refreshWhenIdle();
+  }, [snapshot, refreshWhenIdle]);
 
-    if (shouldRefresh(lastSignature.current, signature)) router.refresh();
-    lastSignature.current = signature;
-  }, [snapshot, router]);
+  useEffect(() => {
+    if (!protectInteractions) return;
+    const scope = document.querySelector("[data-agent-live-scope]");
+    if (!scope) return;
+    let frame = 0;
+    let scrollEnd: ReturnType<typeof setTimeout> | undefined;
+    const afterInteraction = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(refreshWhenIdle);
+    };
+    const down = () => { touchingPage.current = true; };
+    const up = () => {
+      touchingPage.current = false;
+      afterInteraction();
+    };
+    const scroll = () => {
+      scrolling.current = true;
+      clearTimeout(scrollEnd);
+      scrollEnd = setTimeout(() => {
+        scrolling.current = false;
+        afterInteraction();
+      }, 150);
+    };
+    const forms = new MutationObserver(afterInteraction);
+    forms.observe(scope, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["open", "data-agent-action-pending"],
+    });
+    scope.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("blur", up);
+    window.addEventListener("scroll", scroll, true);
+    scope.addEventListener("focusout", afterInteraction, true);
+    scope.addEventListener("toggle", afterInteraction, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(scrollEnd);
+      scrolling.current = false;
+      forms.disconnect();
+      scope.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("blur", up);
+      window.removeEventListener("scroll", scroll, true);
+      scope.removeEventListener("focusout", afterInteraction, true);
+      scope.removeEventListener("toggle", afterInteraction, true);
+    };
+  }, [protectInteractions, refreshWhenIdle]);
 
   return (
     <LiveIndicator serverTime={snapshot?.serverTime ?? null} stale={stale} />

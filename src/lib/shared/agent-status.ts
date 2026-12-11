@@ -182,3 +182,16 @@ export function isFresh(
   if (Number.isNaN(time)) return false;
   return now - time <= STALE_AFTER_SECONDS * 1000;
 }
+const displayCollator = new Intl.Collator("th", { numeric: true });
+
+/** Order for Agent workspaces. Heartbeat and status never participate in it. */
+export function orderAgentsForDisplay<T extends { facilityCode: string; name: string; id: string }>(
+  agents: readonly T[],
+): T[] {
+  return [...agents].sort(
+    (a, b) =>
+      displayCollator.compare(a.facilityCode, b.facilityCode) ||
+      displayCollator.compare(a.name, b.name) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+  );
+}

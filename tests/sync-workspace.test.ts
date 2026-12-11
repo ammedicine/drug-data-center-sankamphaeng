@@ -80,13 +80,25 @@ describe("sync monitoring workspace", () => {
     expect(userHtml).toContain("พบปัญหา กรุณาแจ้งผู้ดูแลระบบ");
     expect(userHtml).not.toContain("technical detail");
     expect(adminHtml).toContain("technical detail");
+    expect(userHtml).toMatch(/popovertarget="sync-agent-detail-/i);
+    expect(userHtml).toContain("คิว 7 ชุด");
     expect(userHtml).toContain("table");
     expect(userHtml).toContain("max-h-[540px]");
     expect(userHtml).toContain("overflow-y-auto");
     expect(userHtml).toContain("sticky top-0");
   });
 
-  it("stretches setup cards to equal height while their content fills the card", () => {
+  it("keeps the action column width when the last available Agent becomes disabled", () => {
+    const html = renderToStaticMarkup(createElement(AgentDetailsTable, {
+      agents: [{ ...agent, effectiveStatus: "DISABLED", action: undefined }],
+      canSeeTechnical: true,
+      showActions: true,
+    }));
+    expect(html).toContain("w-[156px] lg:w-[180px] xl:w-[252px]");
+    expect(html).not.toContain("ซิงก์ข้อมูลตอนนี้");
+  });
+
+  it("lets the installer card use its content height", () => {
     const html = renderToStaticMarkup(
       createElement(SyncSetupCard, {
         title: "โปรแกรมเชื่อมข้อมูล JHCIS (Agent)",
@@ -96,7 +108,7 @@ describe("sync monitoring workspace", () => {
       }),
     );
 
-    expect(html).toContain("h-full");
+    expect(html).not.toContain("h-full");
     expect(html).toContain("flex-col");
     expect(html).toContain("flex-1");
   });

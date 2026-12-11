@@ -29,7 +29,9 @@ export interface SignatureAgent {
 }
 
 export interface SignatureBatch {
+  agentId?: string;
   batchRef: string;
+  recordsRead?: number;
   recordsAccepted: number;
   recordsRejected: number;
   progress: number;
@@ -63,7 +65,7 @@ export function liveSignature(input: {
   running: SignatureBatch[];
 }): string {
   return JSON.stringify([
-    input.agents.map((agent) => [
+    input.agents.map((agent) => JSON.stringify([
       agent.id,
       agent.status,
       agent.jhcisState,
@@ -73,12 +75,14 @@ export function liveSignature(input: {
       agent.pendingBatches,
       agent.version,
       agent.lastError,
-    ]),
-    input.running.map((batch) => [
+    ])).sort(),
+    input.running.map((batch) => JSON.stringify([
+      batch.agentId,
       batch.batchRef,
+      batch.recordsRead,
       batch.recordsAccepted,
       batch.recordsRejected,
       batch.progress,
-    ]),
+    ])).sort(),
   ]);
 }

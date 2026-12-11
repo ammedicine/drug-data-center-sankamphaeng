@@ -10,7 +10,13 @@ import { LiveRefresh } from "./live-status";
  * `initialSignature` is what the page around it is showing, so the very first
  * poll can tell whether that is still true.
  */
-export function LiveStatusBadge({ initialSignature }: { initialSignature?: string | null }) {
+export function LiveStatusBadge({
+  initialSignature,
+  protectInteractions = false,
+}: {
+  initialSignature?: string | null;
+  protectInteractions?: boolean;
+}) {
   const router = useRouter();
-  return <LiveRefresh router={router} initialSignature={initialSignature} />;
+  return <LiveRefresh router={router} initialSignature={initialSignature} protectInteractions={protectInteractions} />;
 }
