@@ -6,6 +6,11 @@
 JHCISDB (read-only) → Local Agent → HTTPS+HMAC → Central API (Vercel) → TiDB Cloud → Web
 ```
 
+Agent รุ่นเผยแพร่ล่าสุดคือ
+[v1.1.21](https://github.com/ammedicine/drug-data-center-sankamphaeng/releases/tag/v1.1.21)
+สถานะ Central, schema ถึง migration 0017, ผล For-dev canary และงาน rollout ที่เหลืออยู่ใน
+[Production closeout](docs/DEPLOYMENT.md#production-closeout-2026-12-11)
+
 ## เริ่มต้น
 
 ```bash

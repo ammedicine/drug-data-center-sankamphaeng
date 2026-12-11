@@ -54,6 +54,20 @@ Use the existing documentation as the navigation map:
 Prefer the existing architecture over parallel subsystems. If code and documentation disagree,
 or an architectural decision is ambiguous, stop and report the evidence instead of guessing.
 
+## Documentation Preservation
+
+- Inventory and review the existing documentation before editing. Update existing files in
+  place and add a new document only when the existing structure cannot accommodate the material.
+- Never delete, rename, truncate, replace wholesale, or unnecessarily consolidate documentation.
+  Preserve project-specific instructions, requirements, architecture, operating and installation
+  procedures, technical details, decisions, release history, test evidence, and safety restrictions.
+- Correct stale current-state statements and label obsolete procedures or snapshots as superseded.
+  Retain their historical context and link to the current source of truth. Keep `AGENTS.md` and
+  `CLAUDE.md` in place and cross-reference shared documentation rather than duplicating it.
+- Before committing, compare the document inventory and diff with the baseline. Verify that no
+  documents or important content were lost and check links, terminology, version claims, and
+  sensitive-data exposure. Preserve the distinction between observed, owner-reported, and pending checks.
+
 ## Data and Identity Safety
 
 - JHCIS is a source of truth and is strictly read-only. Never issue `INSERT`, `UPDATE`, `DELETE`,
@@ -95,9 +109,12 @@ redefine that protocol here.
 Preserve legacy operation when no policy exists, keep desired policy separate from active
 enforcement and pause control, preserve all Central history and Agent state, and keep purge
 separate. Forward operation must remain compatible with older Agents; historical backfill requires
-an explicit one-Agent request and the approved idempotent chunk gate. Production policy enforcement
-is still inactive (`active revision = 0`, no active date) and no historical backfill exists; do not
-start controlled rollout Phase 4/4, activate the policy, resume the fleet, or create backfill work without explicit owner
-approval. Published `v1.1.16`, `v1.1.18`, `v1.1.19`, and `v1.1.20` releases/tags are immutable;
-`v1.1.17` remains a local/unpublished Dev build. `v1.1.20` is the current patch release and preserves
-the controlled-update and pre-update readiness/trust-chain behavior introduced in `v1.1.19`.
+an explicit one-Agent request and the approved idempotent chunk gate. The earlier inactive snapshot
+(`active revision = 0`, no active date) is historical. Use [the deployment record](docs/DEPLOYMENT.md)
+for the latest verified policy and fleet state. Do not start the Global Sync Start Date controlled
+rollout Phase 4/4, change policy, resume the fleet, or create backfill work without explicit owner
+approval. Published `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20`,
+and `v1.1.21` releases/tags are immutable. `v1.1.17` remains a local/unpublished Dev build.
+`v1.1.21` is the current patch release and preserves the controlled-update and pre-update
+readiness/trust chain introduced in `v1.1.19`. Its successful one-Agent canary does not authorize
+the remaining fleet rollout.

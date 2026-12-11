@@ -78,6 +78,9 @@ git push        # Vercel build อัตโนมัติ
 
 ## Purge / Sync Recovery v1.1.21 rollout gate
 
+เกณฑ์ด้านล่างเป็นขั้นตอนที่ใช้ก่อน Phase 3 อ่านผลและงานที่เหลือใน
+[Production closeout](#production-closeout-2026-12-11) ก่อนดำเนินการ เพื่อไม่ apply migration หรือปล่อยรุ่นซ้ำ
+
 รอ owner approval สำหรับ commit/push, Production schema change, deploy, release และ Agent command.
 GitHub main เชื่อม auto-deploy จึงต้องยืนยัน schema ก่อนให้ commit ใหม่ขึ้น main.
 บน Production ที่ตรวจพบถึง 0014 ให้ตรวจและอนุมัติ Auth commits `76d4789` และ `1f714a8`
@@ -95,9 +98,45 @@ queue, watermark และ pause state. สำหรับ RPST-05957 ให้�
 ไม่มี archive table และไม่ต้องสร้างสำเนา usage facts ใน TiDB. คง Global Sync Policy และ
 historical backfill ตามสถานะที่ owner อนุมัติ.
 
-## 5. Global Sync Start Date rollout (Central deployed; policy inactive)
+### Production closeout (2026-12-11)
 
-### Current verified production state (2026-10-25)
+- **Phase 1 — implementation:** เพิ่ม purge fence, durable manual command และ safe supersession ตาม
+  [Sync contract](SYNC.md#purge--sync-recovery-v1121) focused baseline 95/95 ผ่าน
+- **Phase 2 — local verification:** focused regression 58/58, lint, Central/Agent typecheck และ
+  production build ผ่าน Local Central apply 0017 แล้ว การทดสอบ Inno upgrade v1.1.20 → v1.1.21
+  บน For-dev ที่แยกเครือข่ายผ่าน ตรวจ Tray, authenticated heartbeat, synthetic purge/manual sync
+  (2 → 1 → 2 rows), identity, settings, watermark, recovery files และ Scheduled Tasks
+  จากนั้นหยุด Agent และคืน Firewall เดิม
+- **Phase 3 — Production:** Auth commits `76d4789` และ `1f714a8` ขึ้นพร้อม sync commit
+  [`8a96f5f`](https://github.com/ammedicine/drug-data-center-sankamphaeng/commit/8a96f5ff20d87257a7d2b8bdf132d52c7f6cef98)
+  TiDB apply 0015 → 0016 → 0017 ก่อน push และตรวจ schema หลังแต่ละรายการ โดยไม่แก้ hash ประวัติ
+  Vercel Production ยืนยัน revision ตรงกัน `/login` และ `/api/time` ตอบ 200 และ
+  `/admin/fleet` redirect ผู้ไม่ล็อกอินไปหน้า login เจ้าของยืนยันว่าเว็บใช้งานได้
+  ข้อความยืนยันจากเจ้าของครอบคลุมการใช้งานเว็บโดยรวม ส่วนยอดบน Dashboard และ Drug Usage Report
+  หลังล็อกอินยังไม่มีหลักฐานตรวจเทียบกับ TiDB แยกรายหน้าในรอบ canary
+- **Release:** [v1.1.21](https://github.com/ammedicine/drug-data-center-sankamphaeng/releases/tag/v1.1.21)
+  tag ชี้ commit ข้างต้น ดาวน์โหลด installer, manifest และ component ทั้งสี่กลับมาตรวจ SHA-256 ผ่าน 6/6
+  ไฟล์ installer มีขนาด 41,567,283 bytes และ SHA-256
+  `d33655eb47cd050f14d966355ee226af44b81f2bcf2440cdc3af86c0ce5d3247`
+- **For-dev RPST-05957:** manual `2025-10-01` ถึง `2026-12-10` ปิดรอบ `SYNC-20261211-000003`
+  เป็น `ABORTED / SUPERSEDED` โดยเก็บ 45 Central receipts เดิมไว้ รอบใหม่ `SYNC-20261211-000004`
+  จบ `COMPLETED` และมี completion audit ครั้งเดียว รวม 61 receipts, 30,272 รายการ, reject 0
+  ตรวจพบ 30,272 fact keys ไม่ซ้ำ ครอบคลุม 434 วันที่มีข้อมูลในช่วงดังกล่าว Watermark ตรงกันที่
+  `2026-12-10` Pending/failed/quarantine เหลือ 0 และล้าง local recovery หลัง reconciliation
+  งาน manual จบแล้วโดยไม่มี worker ค้าง ไม่มี production purge เพิ่มในรอบนี้
+- **Fleet:** 1 Agent v1.1.21 (For-dev) และ 3 Agents v1.1.20 ที่ส่ง heartbeat หลัง deploy ได้
+  For-dev ใช้ Phase 2 build ซึ่งเทียบ bundle แล้วต่างจาก release เฉพาะ build label จึงยังแสดง build ID
+  เดิมใน Fleet ให้ตรวจ exact release build และ telemetry ของ Agent ทีละเครื่องก่อนขยาย rollout
+  ต้องได้รับอนุมัติจากเจ้าของก่อนส่งคำสั่ง update ให้ Agent อื่น
+- **Policy/Auth/Storage:** Production policy ที่อ่านพบ active revision 1 ตั้งแต่ `2025-10-01`
+  อยู่แล้ว Phase 3 คง policy เดิมและไม่ได้เริ่ม historical backfill ระบบอีเมลยังไม่พร้อมตาม
+  [Auth Recovery](AUTH_RECOVERY.md#production-recovery-policy) ใช้ผู้ดูแลออกรหัสผ่านชั่วคราว
+  TiDB จำกัด 5 GB ค่าประมาณข้อมูลพร้อม indexes หลัง canary อยู่ที่ 203.9 MB ตาม
+  `information_schema` ซึ่งเป็นค่าประมาณระดับ schema
+
+## 5. Global Sync Start Date rollout (historical baseline and safety gates)
+
+### Historical production snapshot (2026-10-25, superseded for current-state reporting)
 
 - Central deploy architecture Phase B–E แล้ว และ production apply additive migrations 0012 → 0013 → 0014 แล้ว
 - desired policy revision มีอยู่ แต่ active revision = `0`, active date ไม่มี และ enforcement ยัง inactive
@@ -117,7 +156,11 @@ Central-first schema/deployment และ v1.1.18 durable-recovery canary เป
 Rollback ห้ามลด revision, ลบข้อมูล หรือแก้ release เดิม: pause fleet, สร้าง revision ใหม่ที่คืนวันก่อนหน้า,
 รอ acknowledgement, activate แล้ว resume canary อย่างมีลำดับ Purge ไม่ใช่ขั้นตอน rollback ของ policy
 
-### Controlled rollout Phase 4/4 gate (ยังไม่เริ่ม)
+### Controlled rollout Phase 4/4 gate (historical plan and continuing safety requirements)
+
+รายการด้านล่างเก็บเกณฑ์จาก snapshot เดิมไว้ ตรวจ policy และ fleet จริงจาก
+[Production closeout](#production-closeout-2026-12-11) ก่อนนำไปใช้ การพบ active policy
+ไม่ได้ยืนยันว่าทุกขั้นตอนในแผนเดิมเกิดขึ้นแล้ว
 
 - [ ] ยืนยัน backup/schema/health ปัจจุบัน โดยไม่ apply migration ซ้ำและไม่ใช้ `db:push`
 - [ ] คง fleet paused และอัปเดต Agent ทีละเครื่องด้วย exact Agent-scoped `SUPER_ADMIN` command เท่านั้น

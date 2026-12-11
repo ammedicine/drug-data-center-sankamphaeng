@@ -126,7 +126,7 @@ Agent รุ่นเก่าที่ไม่ส่งทั้งสอง f
 ถ้า identity หรือ payload ต่างกันตอบ `409 SYNC_COMPLETION_CONFLICT` และไม่แก้สถานะใด ๆ Agent รุ่น
 v1.1.16 ยังใช้ first-completion response `{ "ok": true }` แบบเดิมได้และไม่ต้องรู้จัก field `replayed`
 
-### Purge / explicit normal sync (Phase 1)
+### Purge / explicit normal sync (Phase 1, released in v1.1.21)
 
 - Heartbeat ส่ง `manualSyncBatchRef` แบบ optional พร้อมช่วงเดิมของ `syncRequestedFrom/To`.
   Agent รุ่นที่ไม่รองรับ field นี้จะไม่รับคำสั่ง manual รูปแบบใหม่ผ่าน legacy boolean.
@@ -136,6 +136,10 @@ v1.1.16 ยังใช้ first-completion response `{ "ok": true }` แบบ�
   `safeSyncRecovery: true`; เมื่อ rehome, `orphanSourceBatchRefs` ถูกตรวจซ้ำใน transaction ที่เปิด batch
 - Batch ที่ถูก invalidate ตอบ `409 BATCH_INVALIDATED` ที่ start/upload/complete ก่อนคืนผล receipt.
   การส่งวันรับบริการนอกช่วงของ batch ถูกปฏิเสธด้วย `422 RECORD_OUTSIDE_BATCH`.
+
+Migration 0017 ต้องครบก่อนใช้ Central รุ่นนี้ Agent v1.1.20 ยังใช้ normal sync และ heartbeat เดิมได้
+ส่วน Web manual command แบบ durable ใช้ Agent v1.1.21 ขึ้นไป ดู [Sync contract](SYNC.md#purge--sync-recovery-v1121)
+สำหรับการตรวจช่วงวันและเงื่อนไขเก็บหรือล้าง queue และ receipts ระหว่าง recovery
 
 ## 3. รูปแบบ error
 

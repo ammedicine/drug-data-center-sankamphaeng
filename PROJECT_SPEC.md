@@ -897,6 +897,10 @@ feat: improve dashboard UI
 
 ออกแบบ query ให้เหมาะกับ production
 
+ข้อจำกัดพื้นที่ Production คือ **5 GB** ให้นับทั้งข้อมูลและ indexes ในการวางแผน
+ระบบ purge และ recovery ใช้ batch/receipt เดิมและ metadata เพิ่มเท่าที่จำเป็น โดยไม่มี archive,
+staging หรือสำเนา usage facts รายละเอียดใน [Database](docs/DATABASE.md)
+
 สร้าง indexes สำหรับ:
 
 facility_id
@@ -1110,11 +1114,13 @@ SYNC.md
 
 # 36. Global Sync Start Date — Approved Architecture Contract
 
-> สถานะ: Phase B–E deploy ใน Central แล้ว และ production apply migrations 0012–0014 แล้ว
+> บันทึกเดิม: Phase B–E deploy ใน Central แล้ว และ production apply migrations 0012–0014 แล้ว
 > ครอบคลุม policy persistence, Agent application, UI, activation/enforcement, idempotent upload,
 > controlled historical backfill, nullable queue/quarantine telemetry และ normal-sync durable
 > recovery/idempotent completion อย่างไรก็ตาม Global Sync Start Date enforcement ยัง inactive
 > (`active revision = 0`, ไม่มี active date), ไม่มี historical backfill และ controlled rollout Phase 4/4 ยังไม่เริ่ม
+> snapshot ข้างต้นเป็นประวัติ ดู [Production closeout](docs/DEPLOYMENT.md#production-closeout-2026-12-11)
+> สำหรับสถานะ policy, migrations ถึง 0017 และ fleet ล่าสุด
 
 ระบบจะมี **Global Sync Start Date เพียงค่าเดียวสำหรับทั้งอำเภอ** และเฉพาะ `SUPER_ADMIN`
 เท่านั้นที่สร้างหรือเปลี่ยนนโยบายได้ Central เป็นเจ้าของ desired policy โดยแยกสถานะ
@@ -1150,10 +1156,11 @@ SYNC.md
   authenticate ฝั่ง server ไม่ใช่ IP, MAC หรือค่า `facility_id` จาก frontend
 - ต้องรักษา Agent ID, credential, enrollment, settings, queue/quarantine, updater state,
   pause/control state และ audit history เดิม
-- release/tag ที่เผยแพร่แล้ว `v1.1.16`, `v1.1.18`, `v1.1.19` และ `v1.1.20` เป็น immutable;
+- release/tag ที่เผยแพร่แล้ว `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20` และ `v1.1.21` เป็น immutable;
   `v1.1.17` เป็น local/unpublished Dev build ที่ไม่มี tag/release `v1.1.18` เพิ่ม durable recovery,
-  `v1.1.19` เพิ่ม controlled update กับ pre-update readiness/trust-chain และ `v1.1.20` เป็น current
-  patch release ที่แก้ PAUSED GUI crash โดยไม่เปลี่ยน update/recovery protocol
+  `v1.1.19` เพิ่ม controlled update กับ pre-update readiness/trust-chain และ `v1.1.20` แก้ PAUSED
+  GUI crash โดยไม่เปลี่ยน update/recovery protocol ส่วน `v1.1.21` เพิ่มการ invalidate stale batch
+  หลัง purge หรือ explicit manual supersession ตาม [Sync contract](docs/SYNC.md#purge--sync-recovery-v1121)
 
 รายละเอียดแยกตาม concern อยู่ใน `docs/GLOBAL_SYNC_BACKFILL.md`, `docs/ARCHITECTURE.md`, `docs/API.md`,
 `docs/DATABASE.md`, `docs/SYNC.md`, `docs/AGENT.md`, `docs/SECURITY.md` และ

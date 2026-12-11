@@ -40,6 +40,18 @@ Central build ที่อ่าน 0017 และก่อนติดตั้
 เดียวดังนั้น scope ที่ใหญ่เกิน transaction/time limit ของ TiDB/Vercel จะล้มโดยไม่ commit บางส่วน
 และควรแบ่งเป็นช่วงที่ owner ยืนยันเป็นรายคำขอ
 
+### สถานะ schema และพื้นที่ของ Production
+
+ตรวจยืนยันเมื่อ 2026-12-11 ว่า Production journal ถึง `0017_purge_sync_recovery` แล้ว ลำดับ
+`0015 → 0016 → 0017` เป็น additive และตรวจ schema หลังแต่ละขั้นโดยไม่เขียนทับ journal หรือ hash เดิม
+Local Central ก็มี 0017 แล้ว ให้ตรวจ journal กับ schema ก่อนใช้ repository migration runner
+ในการ rollout สภาพแวดล้อมอื่น
+
+TiDB Production จำกัด **5 GB** รวมข้อมูลและ indexes ให้ติดตามค่าประมาณจาก
+`information_schema` ควบคู่กับการใช้งานจริงใน TiDB Cloud การกู้ sync ใช้ unique fact key,
+batch metadata และ receipts ที่มีอยู่ ห้ามสร้างสำเนา usage facts เพื่อใช้แทน recovery
+ดู [ผลตรวจหลัง canary](DEPLOYMENT.md#production-closeout-2026-12-11)
+
 ## drug_usage — หัวใจของระบบ
 
 ```
@@ -114,5 +126,6 @@ fact upsert, reject และ batch counters อยู่ transaction เดี�
 counter/reject ซ้ำ ตารางนี้ไม่แก้ `drug_usage` key, watermark หรือ Global Sync Start Date schema
 และไม่ได้เปิด historical backfill
 
-Production apply additive migrations 0012, 0013 และ 0014 ตามลำดับแล้ว การมี schema เหล่านี้ไม่เท่ากับ
-การ activate Global Sync Start Date; active revision ปัจจุบันยังเป็น `0` และ historical backfill ไม่มี
+Production apply additive migrations 0012, 0013 และ 0014 ตามลำดับ การมี schema เหล่านี้ไม่เท่ากับ
+การ activate Global Sync Start Date ตอนตรวจรอบเดิม active revision เป็น `0` และไม่มี historical
+backfill ให้ใช้ [Production closeout](DEPLOYMENT.md#production-closeout-2026-12-11) สำหรับค่าที่ตรวจล่าสุด

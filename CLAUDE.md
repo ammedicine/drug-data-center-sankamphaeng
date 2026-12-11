@@ -58,7 +58,11 @@ agent/installer/sdc-agent.iss สคริปต์ Inno Setup (autostart, Progr
 4. **`{commonstartup}` ไม่ใช่ `{userstartup}`** — ตัวติดตั้งรันด้วยสิทธิ์ผู้ดูแล ถ้าใช้ per-user
    ทางลัดจะไปอยู่ Startup ของบัญชีผู้ดูแล เจ้าหน้าที่ล็อกอินแล้วโปรแกรมไม่เปิดเอง
 
-### การแจกตัวติดตั้ง (repo เป็น private ตั้งแต่ 2026-09-05)
+### การแจกตัวติดตั้ง (ประวัติ repo private ตั้งแต่ 2026-09-05)
+บันทึกด้านล่างอธิบายช่วงที่ repo เป็น private ปัจจุบัน GitHub repo เป็น public
+ขั้นตอน release แบบ installer อย่างเดียวในตัวอย่างเดิมถูกแทนด้วย installer, manifest และ
+component ทั้งสี่ตาม [คู่มือตัวติดตั้ง](agent/installer/README.md) ตั้งแต่ v1.1.19
+
 - โค้ดปิดหมด แต่ผู้ใช้/คนภายนอกโหลดตัวติดตั้งได้ที่ **`/download/agent`** (ไม่ต้องล็อกอิน)
   route นี้ดึงไฟล์จาก GitHub Release ด้วย `GITHUB_TOKEN` ฝั่ง server แล้ว stream ต่อ
   -> token ไม่เคยถึง browser และ route **ไม่รับพารามิเตอร์ใด ๆ** จึงชี้ไป repo/ไฟล์อื่นไม่ได้
@@ -378,7 +382,7 @@ cd agent && npm run doctor   # ตรวจ JHCIS connection + schema
 | docs/GLOBAL_SYNC_BACKFILL.md | controlled historical backfill contract |
 | docs/DEPLOYMENT.md | Vercel + TiDB |
 
-### Global Sync Start Date (Central deployed; production enforcement ยัง inactive)
+### Global Sync Start Date (Central deployed; สถานะล่าสุดใน Deployment)
 
 รายละเอียด authoritative อยู่ที่ `PROJECT_SPEC.md` §36 และหัวข้อ Global Sync Start Date ใน
 `docs/GLOBAL_SYNC_BACKFILL.md`, `docs/ARCHITECTURE.md`, `docs/API.md`, `docs/DATABASE.md`,
@@ -391,10 +395,14 @@ cd agent && npm run doctor   # ตรวจ JHCIS connection + schema
 - desired กับ active แยกกัน และ policy revision ไม่ใช่ pause `controlRevision`
 - forward move ไม่ลบ history/ไม่ reset watermark; backward move ไม่ backfill อัตโนมัติ
 - historical backfill ต้องเป็นคำขอ explicit ของ `SUPER_ADMIN` ทีละ Agent และไม่เลื่อน watermark
-- migrations 0012–0014 apply ใน production แล้ว แต่ policy enforcement ยัง inactive (`active revision = 0`,
-  ไม่มี active date) และยังไม่มี historical backfill; controlled rollout Phase 4/4 ยังไม่เริ่ม
-- release/tag ที่เผยแพร่แล้ว `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20` เป็น immutable;
-  `v1.1.17` ยังเป็น local/unpublished Dev build และ `v1.1.20` คือ current patch release
+- หลัง apply migrations 0012–0014 มี snapshot เดิมที่ policy enforcement ยัง inactive (`active revision = 0`,
+  ไม่มี active date), ไม่มี historical backfill และ controlled rollout Phase 4/4 ยังไม่เริ่ม
+  ดู [สถานะ Production ที่ตรวจล่าสุด](docs/DEPLOYMENT.md#production-closeout-2026-12-11) ก่อนดำเนินการ
+- release/tag ที่เผยแพร่แล้ว `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20` และ `v1.1.21` เป็น immutable;
+  `v1.1.17` ยังเป็น local/unpublished Dev build และ `v1.1.21` คือ current patch release
+
+การแก้เอกสารต้องทำตาม [Documentation Preservation](AGENTS.md#documentation-preservation)
+ใน AGENTS.md เก็บรายละเอียดและประวัติในไฟล์เดิม และตรวจ diff กับ baseline ก่อน commit
 
 ## 7. กติกาเวลาทดสอบในเครื่อง
 
@@ -542,8 +550,9 @@ cd agent && npm run doctor   # ตรวจ JHCIS connection + schema
 - ก่อนติดตั้งต้องตรง exact Agent และ published metadata; คำสั่ง terminal/stale/คนละ Agent หรือไฟล์เก่าที่ไม่มี
   Agent binding ต้อง fail closed คำสั่ง exact ยังทำงานได้ขณะ paused โดยไม่เปลี่ยน pause/queue/watermark
 - restart ใช้ durable command เดิมต่อได้ แต่ห้ามนำ terminal command ไปอนุญาต release ถัดไป
-- v1.1.20 เป็น current patch release แก้ PAUSED GUI control-card crash โดยคง authorization,
-  readiness/trust-chain, identity และ queue-preservation semantics ของ v1.1.19 ทั้งหมด
+- v1.1.20 แก้ PAUSED GUI control-card crash โดยคง authorization, readiness/trust-chain,
+  identity และ queue-preservation semantics ของ v1.1.19 ทั้งหมด v1.1.21 สืบทอดข้อกำหนดนี้
+  และเพิ่ม [Purge / Sync Recovery](docs/SYNC.md#purge--sync-recovery-v1121)
 
 ## 8.8 อัปเดตจากศูนย์กลาง + ต้นเหตุที่ 1.1.8 ไม่อัปเดตเอง (v1.1.10)
 

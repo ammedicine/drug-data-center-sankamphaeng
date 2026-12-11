@@ -20,6 +20,13 @@ password. Successful replacement atomically clears the flag, increments `session
 `SUPER_ADMIN` may assist another account. `FACILITY_ADMIN` is limited to eligible accounts in
 the same server-derived facility scope. Self-targeting and cross-facility targeting fail closed.
 
+Production received Auth migrations 0015 and 0016 in the v1.1.21 Central rollout. The owner
+accepted temporary-password recovery as the operating path while `AUTH_PUBLIC_BASE_URL`,
+`RESEND_API_KEY`, and `EMAIL_FROM` are absent in Production. Self-service verification and reset
+email delivery remain unavailable. Enabling them requires a separately approved Production key,
+verified sender, and trusted HTTPS origin. See [Production closeout](DEPLOYMENT.md#production-closeout-2026-12-11)
+for the deployment and web verification scope.
+
 ## Persistence
 
 Migration `0015_auth_recovery` is additive. It adds nullable `users.email_verified_at` and an `account_tokens` table with only `id`, `user_id`, `purpose`, `token_hash`, `expires_at`, `used_at`, and `created_at`.

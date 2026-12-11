@@ -136,9 +136,11 @@ acknowledgement กลับ Central revision นี้แยกจาก pause 
 queue/quarantine, pause/control state และ updater state เดิม Agent รุ่นเก่าหรือออฟไลน์ต้องคง
 centrally paused จนกว่าอัปเกรด รับ policy และรายงาน applied แล้ว JHCIS ยังเป็น read-only ทุกกรณี
 
-release/tag ที่เผยแพร่แล้วเป็น immutable: `v1.1.16`, `v1.1.18`, `v1.1.19` และ `v1.1.20`
-เผยแพร่แล้ว ส่วน `v1.1.17` เป็น local/unpublished Dev build `v1.1.20` คือ current patch release;
-Agent production ที่เหลืออาจยังเป็น v1.1.19 จนกว่าจะได้รับ exact Agent-scoped update command
+release/tag ที่เผยแพร่แล้วเป็น immutable: `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20` และ
+`v1.1.21` ส่วน `v1.1.17` เป็น local/unpublished Dev build ใน snapshot เดิม `v1.1.20` เป็น current
+patch และ Agent อื่นอาจยังเป็น v1.1.19 จนกว่าจะได้รับ exact Agent-scoped update command
+ปัจจุบัน `v1.1.21` เป็น release ล่าสุด ดู [fleet snapshot](DEPLOYMENT.md#production-closeout-2026-12-11)
+ก่อนสั่งอัปเดตเครื่องใด
 
 v1.1.18 เพิ่ม normal-sync recovery manifest ก่อน `sync/start`, durable acknowledged chunk receipts,
 same-batch retry/restart/completion และล้าง recovery state หลัง Central completion, reconciliation และ
@@ -155,3 +157,8 @@ v1.1.19 เพิ่ม pre-update integrity/readiness และ repair trust-ch
 target release กับ manifest SHA-256 ก่อนเชื่อ component hashes และห้ามเขียนทับ live installation ระหว่าง
 preparation v1.1.20 แก้ GUI crash เมื่อ `control` telemetry ยังไม่มีในช่วง PAUSED/startup โดยไม่เปลี่ยน
 controlled-update, sync, queue/recovery หรือ JHCIS behavior ของ v1.1.19
+
+v1.1.21 คงวิธีติดตั้งทับและ remote update เดิม เพิ่มการรับ Web manual command แบบ durable batch
+reference เมื่อ Central มี migration 0017 แล้ว และใช้ [กติกา supersession](SYNC.md#purge--sync-recovery-v1121)
+กับ Tray/CLI manual ด้วย การอัปเกรดต้องเก็บ `%ProgramData%\SDCAgent` และ Scheduled Tasks
+ไว้ ตรวจ version/build, heartbeat, queue, recovery และ watermark ก่อนอนุญาตให้ซิงก์เครื่องถัดไป

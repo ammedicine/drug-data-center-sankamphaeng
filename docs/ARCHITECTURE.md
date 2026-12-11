@@ -105,9 +105,14 @@ Agent v1.1.18 เพิ่ม normal-sync durable recovery โดยไม่เ
 batch แบบ transactional/idempotent และ exact duplicate `/sync/complete` ไม่มี counter, audit หรือ
 watermark side effect ซ้ำ ส่วน payload หรือ authenticated Agent/batch identity ที่ต่างกันต้องถูกปฏิเสธ
 
-Production apply migrations 0012–0014 และ deploy Central architecture นี้แล้ว ปัจจุบัน desired policy
-มีอยู่แต่ active revision ยังเป็น `0`/ไม่มี active date จึงยังไม่ enforce ไม่มี historical backfill และ
-controlled rollout Phase 4/4 ยังไม่เริ่ม สถานะปฏิบัติการล่าสุดอยู่ใน [DEPLOYMENT.md](DEPLOYMENT.md)
+หลัง apply migrations 0012–0014 และ deploy Central architecture นี้ snapshot เดิมแสดง desired policy
+แต่ active revision เป็น `0`/ไม่มี active date ไม่มี historical backfill และ controlled rollout Phase 4/4
+ยังไม่เริ่ม สถานะนี้เป็นประวัติ ดู [Production closeout](DEPLOYMENT.md#production-closeout-2026-12-11)
+สำหรับ policy ที่ตรวจจริงและ migrations ถึง 0017
+
+v1.1.21 เพิ่ม Central invalidation fence และ manual supersession สำหรับ normal sync
+ตาม [Sync contract](SYNC.md#purge--sync-recovery-v1121) เส้นทางต้นทางยังคงเป็น Agent อ่าน JHCISDB
+ด้วยสิทธิ์ SELECT เท่านั้น Central purge มีผลเฉพาะข้อมูลการใช้ยาใน TiDB และ metadata ที่เกี่ยวข้อง
 
 ```
 SUPER_ADMIN sets desired policy

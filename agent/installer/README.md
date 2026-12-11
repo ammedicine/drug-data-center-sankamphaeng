@@ -52,14 +52,20 @@ component ที่ซ่อมจะถูกวางใน staging; updater �
 ข้อจำกัด bootstrap: การอัปเกรด v1.1.18 → v1.1.19 ยังทำงานด้วย updater ของ v1.1.18 จึงไม่ได้
 รับ pre-update readiness ย้อนหลัง กลไกนี้เริ่มปกป้องการอัปเดตที่เริ่มจาก v1.1.19 เป็นต้นไป
 
-รุ่นเผยแพร่ปัจจุบันคือ v1.1.20 ซึ่งแก้ PAUSED GUI control-card crash และคง controlled-update,
+รุ่นเผยแพร่ก่อนหน้าคือ v1.1.20 ซึ่งแก้ PAUSED GUI control-card crash และคง controlled-update,
 manifest trust-chain, readiness/repair และ state/queue preservation ของ v1.1.19 ทั้งหมด
 
-v1.1.21 เป็น release candidate สำหรับ Purge / Sync Recovery. สร้างด้วย
-`.\installer\build.ps1 -Version 1.1.21` และตรวจ SHA-256 ของ installer, manifest และทุก
-component ก่อน review. เตรียม Central และ migration 0017 ก่อน rollout Agent รุ่นนี้.
-การทดสอบ Inno upgrade จริงต้องอยู่ใน Windows VM/Sandbox แยก เพราะ installer ใช้ AppId,
-Scheduled Task และ ProgramData ของเครื่องร่วมกัน แม้กำหนด `/DIR` เป็นโฟลเดอร์อื่น.
+[v1.1.21](https://github.com/ammedicine/drug-data-center-sankamphaeng/releases/tag/v1.1.21)
+เผยแพร่แล้วสำหรับ Purge / Sync Recovery คำสั่งที่ใช้สร้าง candidate เดิมคือ
+`.\installer\build.ps1 -Version 1.1.21` ตัวเผยแพร่สร้างจาก clean commit ที่ตรงกับ tag แล้วตรวจ
+SHA-256 ของ installer, manifest และทุก component ก่อนและหลังเผยแพร่
+Central ต้องมี migration 0017 ก่อน rollout รุ่นนี้ ดู [ผลตรวจและ fleet ที่เหลือ](../../docs/DEPLOYMENT.md#production-closeout-2026-12-11)
+
+การทดสอบ Inno upgrade จริงต้องใช้ Windows VM/Sandbox แยก หรือ dedicated Dev host ที่เจ้าของ
+อนุมัติและพิสูจน์ network isolation ก่อนเปิด installer เพราะ installer ใช้ AppId,
+Scheduled Task และ ProgramData ของเครื่องร่วมกัน แม้กำหนด `/DIR` เป็นโฟลเดอร์อื่น
+กรณี dedicated Dev host ให้ตรวจว่าไม่มี Agent อื่นบนเครื่อง คง Local Central/fixture ไว้
+หยุด Agent หลังทดสอบ และคืนค่าการแยกเครือข่ายเดิมก่อนอนุญาตให้ reconnect
 
 การอัปเกรดต้องคง AppId ของ installer และเก็บ `%ProgramData%\SDCAgent` ไว้ทั้งหมด ซึ่งรวม
 credential, enrollment, facility/Agent identity, settings, watermark, queue/failed/quarantine,

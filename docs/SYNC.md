@@ -129,7 +129,12 @@ agent/data/queue/normal-sync-recovery.json         identity/phase ของ norm
   ถ้าหลักฐานไม่ตรงต้องหยุด ไม่เดา batch/identity ใหม่
 - normal recovery ไม่ใช้ historical pause exception และ historical backfill ไม่ใช้ normal manifest
 
-### Purge และการซิงก์ใหม่ด้วยคำสั่งผู้ใช้ (Phase 1)
+### Purge / Sync Recovery v1.1.21
+
+เริ่มจาก Phase 1 และผ่าน Local/Production canary ตาม
+[Production closeout](DEPLOYMENT.md#production-closeout-2026-12-11)
+สัญญา API แบบ manual batch reference ใน [API](API.md) ต้องใช้ Central ที่ apply 0017 และ Agent v1.1.21
+Agent v1.1.20 ยังส่ง normal sync ผ่านโพรโทคอลเดิมได้
 
 - Web purge ต้องเป็น SUPER_ADMIN และยืนยันรหัสสถานบริการ การลบ `drug_usage` ทำจริงใน TiDB
   เฉพาะ facility และช่วงวันที่รับบริการ (inclusive) โดยไม่มีสำเนาหรือ staging ของข้อมูลการจ่ายยา.
@@ -154,6 +159,10 @@ agent/data/queue/normal-sync-recovery.json         identity/phase ของ norm
   งานที่ยังไม่ครอบคลุมจะพักไว้และไม่ถูกเลือกโดย scheduled sync หรือ Retry.
   หากต้องการล้างงานที่พักไว้ ให้สั่ง manual ที่ครอบคลุมช่วงเดิมและรอ verified completion.
   ไฟล์คลุมเครือ, quarantine และ historical context จะถูกเก็บไว้
+- แยก Central receipts ซึ่งเป็นประวัติการรับออกจาก local receipts ที่ Agent ใช้กู้คิว
+  ปิดสิทธิ์รอบเก่าก่อนคืนผล cached receipt หรือรับ completion จึงไม่ทำให้ stale payload กลับมา
+  เมื่อช่วงใหม่ไม่ครอบคลุม ให้คง deferred artifacts ไว้สำหรับการตรวจ ไม่ใช้การลบไฟล์หรือ reset
+  watermark เป็นวิธีข้ามข้อผิดพลาด
 
 ### 4.1 ผู้ผลิต/ผู้บริโภค + คิวมีขอบเขต (2026-09-06)
 
