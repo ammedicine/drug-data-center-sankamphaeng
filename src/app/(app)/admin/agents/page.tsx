@@ -12,7 +12,7 @@ import {
 import { canManageSystem, requireAllFacilityViewer } from "@/lib/auth/rbac";
 import { orderAgentsForDisplay } from "@/lib/shared/agent-status";
 import { listFacilityOptions } from "@/lib/services/facilities";
-import { getFleetSummary, listAgents } from "@/lib/services/monitoring";
+import { getFleetSummary, lastSeen, listAgents } from "@/lib/services/monitoring";
 
 import {
   AgentForm,
@@ -121,10 +121,10 @@ export default async function AgentsPage() {
             },
             {
               key: "heartbeat",
-              header: "Heartbeat",
+              header: "ติดต่อล่าสุด",
               width: "88px",
               render: (row) => (
-                <span className="text-xs text-muted">{relativeTime(row.lastHeartbeatAt)}</span>
+                <span className="text-xs text-muted">{relativeTime(lastSeen(row))}</span>
               ),
             },
             {

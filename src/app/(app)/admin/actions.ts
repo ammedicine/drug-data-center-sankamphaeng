@@ -5,13 +5,15 @@ import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
 
 import { issueEnrollmentToken } from "@/lib/agent-auth/enrollment";
-import { effectiveStatus, listRunningBatches } from "@/lib/services/monitoring";
+import { effectiveStatus, lastSeen, listRunningBatches } from "@/lib/services/monitoring";
+import { canReplaceOutstandingSync } from "@/lib/shared/sync-control";
 import {
   changeAgentSyncControl,
   resolveAgentIds,
   SyncControlAuthorizationError,
 } from "@/lib/services/fleet";
 import { purgeFacilityUsage } from "@/lib/services/sync";
+import { requestAgentVerification } from "@/lib/services/verify-requests";
 import { AgentAuthError } from "@/lib/agent-auth/verify";
 import { assertNoOpenHistoricalWork, lockSyncFacility } from "@/lib/services/sync-invalidation";
 import { globalSyncStartDateIsoDateSchema } from "@/lib/services/global-sync-policy";
@@ -42,6 +44,7 @@ import {
   agentEnrollmentTokens,
   agents,
   facilities,
+  syncBatches,
   users,
 } from "@/lib/db/schema";
 import { newId } from "@/lib/ids";
@@ -315,6 +318,9 @@ export async function requestSyncAction(
       name: agents.name,
       status: agents.status,
       lastHeartbeatAt: agents.lastHeartbeatAt,
+      lastSeenAt: agents.lastSeenAt,
+      desired: agents.syncControlState,
+      effective: agents.effectiveSyncState,
     })
     .from(agents)
     .where(eq(agents.id, agentId))
@@ -357,13 +363,20 @@ export async function requestSyncAction(
       await assertNoOpenHistoricalWork(tx, agent.facilityId, agentId);
       const [current] = await tx.select({
         ref: agents.manualSyncBatchRef, from: agents.syncRequestedFrom,
-        to: agents.syncRequestedTo, status: agents.status,
+        to: agents.syncRequestedTo, status: agents.status, lastError: agents.lastError,
       }).from(agents).where(and(eq(agents.id, agentId), eq(agents.facilityId, agent.facilityId)))
         .limit(1).for("update");
       if (!current || current.status === "DISABLED") {
         throw new AgentAuthError(409, "AGENT_UNAVAILABLE", "Agent ไม่พร้อมรับคำสั่ง");
       }
-      if (current.ref && current.from === from && current.to === to) return;
+      if (current.ref && current.from === from && current.to === to) {
+        const [batch] = await tx.select({ status: syncBatches.status }).from(syncBatches)
+          .where(and(eq(syncBatches.agentId, agentId), eq(syncBatches.facilityId, agent.facilityId),
+            eq(syncBatches.batchRef, current.ref))).limit(1);
+        const failed = canReplaceOutstandingSync({ batchRef: current.ref, batchStatus: batch?.status,
+          agentStatus: current.status, lastError: current.lastError });
+        if (!failed) return;
+      }
       await tx.update(agents).set({
         manualSyncBatchRef: `WEB-${newId()}`,
         syncRequestedAt: new Date(), syncRequestedFrom: from, syncRequestedTo: to,
@@ -388,25 +401,19 @@ export async function requestSyncAction(
 
   revalidatePath("/admin/agents");
   revalidatePath("/sync");
-  // The central server cannot push into a รพ.สต. LAN, so this is a flag the
-  // agent picks up on its next heartbeat. Promising "within 5 minutes" when
-  // the agent has not called home for hours is simply untrue: the request is
-  // still recorded and will run when it comes back, and that is what to say.
   const window = from ? ` เฉพาะวันที่รับบริการ ${from} ถึง ${to}` : "";
-  if (state === "ONLINE") {
-    return {
-      success: `ส่งคำสั่งซิงก์ไปยัง ${agent.name} แล้ว${window} Agent จะเริ่มภายใน 5 นาที`,
-    };
+  const recorded = `บันทึกคำสั่งซิงก์สำหรับ ${agent.name} แล้ว${window}`;
+  if (agent.desired === "PAUSED" || agent.effective === "PAUSED") {
+    return { success: `${recorded} รอให้ Agent กลับสู่สถานะอนุญาตซิงก์ (PAUSED)` };
   }
-
-  const lastSeen = agent.lastHeartbeatAt
-    ? `ติดต่อครั้งล่าสุด ${agent.lastHeartbeatAt.toLocaleString("th-TH")}`
-    : "ยังไม่เคยติดต่อเข้ามาเลย";
-  return {
-    success:
-      `บันทึกคำสั่งซิงก์ไว้แล้ว${window} แต่ ${agent.name} ยังออฟไลน์ (${lastSeen}) ` +
-      `จะเริ่มทำงานทันทีที่โปรแกรมกลับมาออนไลน์ - ตรวจว่าเครื่องที่ รพ.สต. เปิดอยู่และโปรแกรมทำงานอยู่ในถาดระบบ`,
-  };
+  if (state === "SYNCING") return { success: `${recorded} Agent กำลังซิงก์ (SYNCING)` };
+  if (state === "ERROR") return { success: `${recorded} Agent รายงานข้อผิดพลาด (ERROR) โปรดตรวจสถานะก่อนเริ่มงาน` };
+  if (state === "ONLINE") return { success: `${recorded} รอ Agent รับคำสั่งรอบถัดไป (ONLINE)` };
+  const seen = lastSeen(agent);
+  const contact = seen?.toLocaleString("th-TH", {
+    timeZone: "Asia/Bangkok", dateStyle: "medium", timeStyle: "short",
+  });
+  return { success: `${recorded} รอ Agent กลับมาออนไลน์ (OFFLINE${contact ? ` · ติดต่อล่าสุด ${contact}` : ""})` };
 }
 
 /**
@@ -429,7 +436,7 @@ export async function requestVerifyAction(
   if (!agent) return fail("ไม่พบ Agent");
   if (!canTriggerSync(user, agent.facilityId)) return fail("ไม่มีสิทธิ์สั่งตรวจสอบข้อมูล");
 
-  await db.update(agents).set({ verifyRequestedAt: new Date() }).where(eq(agents.id, agentId));
+  if (!(await requestAgentVerification(agent))) return fail("Agent ไม่พร้อมรับคำสั่งตรวจสอบข้อมูล");
 
   await writeAudit({
     actorType: "USER",

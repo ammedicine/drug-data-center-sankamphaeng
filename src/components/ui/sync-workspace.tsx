@@ -162,7 +162,7 @@ export interface SyncAgentPresentation {
   effectiveStatus: AgentStatus;
   jhcisState: JhcisLinkState;
   pendingBatches: number;
-  lastHeartbeatAt: Date | string | null;
+  lastSeenAt: Date | string | null;
   lastSuccessfulSyncAt: Date | string | null;
   lastSyncedVisitDate: string | null;
   lastError: string | null;
@@ -300,7 +300,7 @@ export function AgentDetailsTable({
                 <th className="hidden w-[9%] px-2 py-2.5 lg:table-cell">สถานะ</th>
                 <th className="hidden w-[8%] px-2 py-2.5 lg:table-cell">JHCIS</th>
                 <th className="hidden w-[7%] px-2 py-2.5 text-right lg:table-cell">คิวค้างส่ง</th>
-                <th className="hidden w-[9%] px-2 py-2.5 lg:table-cell">Heartbeat</th>
+                <th className="hidden w-[9%] px-2 py-2.5 lg:table-cell">ติดต่อล่าสุด</th>
                 <th className="hidden w-[12%] px-2 py-2.5 lg:table-cell">ซิงก์สำเร็จล่าสุด</th>
                 <th className="hidden w-[10%] px-2 py-2.5 lg:table-cell">ข้อมูลล่าสุด</th>
                 <th className={clsx("sticky right-0 z-10 bg-slate-50 px-3 py-2.5 text-right", showActions ? "w-[156px] lg:w-[180px] xl:w-[252px]" : "w-[75px]")}>การทำงาน</th>
@@ -325,7 +325,7 @@ export function AgentDetailsTable({
                     <td className="hidden px-2 py-2 lg:table-cell"><AgentStatusBadge status={agent.effectiveStatus} /></td>
                     <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{JHCIS_LINK_LABELS[agent.jhcisState]}</td>
                     <td className={clsx("numeric hidden whitespace-nowrap px-2 py-2 text-right lg:table-cell", agent.pendingBatches ? "font-semibold text-amber-700" : "text-slate-500")}>{queue}</td>
-                    <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{relativeTime(agent.lastHeartbeatAt)}</td>
+                    <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{relativeTime(agent.lastSeenAt)}</td>
                     <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{formatDateTime(agent.lastSuccessfulSyncAt)}</td>
                     <td className="hidden whitespace-nowrap px-2 py-2 text-slate-600 lg:table-cell">{formatDate(agent.lastSyncedVisitDate)}</td>
                     <td className="sticky right-0 bg-white px-2 py-1 text-right group-hover:bg-blue-50">{agent.action ?? "-"}</td>
@@ -380,7 +380,7 @@ function AgentDetailDisclosure({ agent, error }: { agent: SyncAgentPresentation;
             <dd className="[overflow-wrap:anywhere]">{facility}</dd>
           </div>
           <div className="grid grid-cols-2 gap-x-3 gap-y-2">
-            <div><dt className="font-semibold">Heartbeat</dt><dd>{relativeTime(agent.lastHeartbeatAt)}</dd></div>
+            <div><dt className="font-semibold">ติดต่อล่าสุด</dt><dd>{relativeTime(agent.lastSeenAt)}</dd></div>
             <div><dt className="font-semibold">ข้อมูลล่าสุด</dt><dd>{formatDate(agent.lastSyncedVisitDate)}</dd></div>
             <div className="col-span-2"><dt className="font-semibold">ซิงก์สำเร็จล่าสุด</dt><dd>{formatDateTime(agent.lastSuccessfulSyncAt)}</dd></div>
           </div>
@@ -470,7 +470,7 @@ export function AgentStatusPanel({
                     value={agent.pendingBatches ? `${formatNumber(agent.pendingBatches)} ชุด` : "ไม่มี"}
                     tone={agent.pendingBatches ? "warn" : "ok"}
                   />
-                  <Fact icon={Clock3} label="Heartbeat" value={relativeTime(agent.lastHeartbeatAt)} />
+                  <Fact icon={Clock3} label="ติดต่อล่าสุด" value={relativeTime(agent.lastSeenAt)} />
                   <Fact icon={CircleCheckBig} label="ซิงก์สำเร็จล่าสุด" value={formatDateTime(agent.lastSuccessfulSyncAt)} />
                 </div>
 

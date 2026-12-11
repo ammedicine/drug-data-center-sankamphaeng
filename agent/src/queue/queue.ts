@@ -11,10 +11,12 @@
  *          <data>/queue/failed/<batchRef>__<seq>.json
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
+import { createHash } from "node:crypto";
 
 import { syncUploadPayloadSha256, type DrugUsageRecord } from "@shared/canonical";
 import { isBelowSyncFloor } from "@shared/sync-control";
+import type { ExtractionEvidence } from "../recovery";
 
 export type ChunkStatus = "PENDING" | "FAILED";
 
@@ -37,8 +39,15 @@ interface AcknowledgedChunkReceipt {
   chunkRef: string;
   payloadSha256: string;
   records: number;
+  accepted?: number;
   rejected?: number;
   acknowledgedAt: string;
+}
+
+export function extractionDigest(hashes: Iterable<string>): string {
+  const hash = createHash("sha256");
+  for (const digest of hashes) hash.update(digest);
+  return hash.digest("hex");
 }
 
 export interface QuarantineSummary {
@@ -225,7 +234,7 @@ export class OfflineQueue {
    * the whole batch is completed, so re-reading after a mid-extraction crash
    * cannot mint a second chunk identity for rows Central already accepted.
    */
-  ack(chunk: QueuedChunk, rejected?: number): void {
+  ack(chunk: QueuedChunk, rejected?: number, accepted?: number): void {
     const prepared = this.prepareForUpload(chunk);
     const target = this.receiptPath(prepared.batchRef, prepared.sequence);
     if (existsSync(target)) {
@@ -251,6 +260,7 @@ export class OfflineQueue {
       chunkRef: prepared.chunkRef,
       payloadSha256: prepared.payloadSha256,
       records: prepared.records.length,
+      accepted,
       rejected,
       acknowledgedAt: new Date().toISOString(),
     };
@@ -260,15 +270,21 @@ export class OfflineQueue {
   }
 
   /** A crash can leave both the receipt and its pending file; count that sequence once. */
-  durableCoverage(batchRef: string): { rows: number; rejected: number } {
-    const sequences = new Map(this.list("PENDING")
-      .filter((chunk) => chunk.batchRef === batchRef)
-      .map((chunk) => [chunk.sequence, chunk.records.length]));
+  durableCoverage(batchRef: string, evidence?: ExtractionEvidence): { rows: number; rejected: number; unacknowledged: number } {
+    const sequences = new Map<number, { rows: number; hash: string; acknowledged: boolean }>();
+    const queued = [...this.list("PENDING"), ...(evidence ? this.list("FAILED") : [])];
+    for (const chunk of queued.filter((entry) => entry.batchRef === batchRef)) {
+      const expectedFile = `${batchRef}__${String(chunk.sequence).padStart(6, "0")}.json`;
+      if (!Number.isSafeInteger(chunk.sequence) || chunk.sequence < 1 || basename(chunk.file) !== expectedFile || sequences.has(chunk.sequence)) {
+        throw new Error("Invalid queued sequence for current recovery batch");
+      }
+      sequences.set(chunk.sequence, { rows: chunk.records.length, hash: syncUploadPayloadSha256(chunk), acknowledged: false });
+    }
     let rejected = 0;
     for (const file of readdirSync(this.receiptsDir())) {
       if (!file.startsWith(`${batchRef}__`) || !file.endsWith(".json")) continue;
       const receipt = JSON.parse(readFileSync(join(this.receiptsDir(), file), "utf8")) as AcknowledgedChunkReceipt;
-      if (receipt.batchRef !== batchRef || !Number.isInteger(receipt.sequence) ||
+      if (receipt.batchRef !== batchRef || !Number.isSafeInteger(receipt.sequence) || receipt.sequence < 1 ||
           !Number.isInteger(receipt.records) || receipt.records < 0 ||
           file !== `${batchRef}__${String(receipt.sequence).padStart(6, "0")}.json` ||
           receipt.chunkRef !== `${batchRef}:${String(receipt.sequence).padStart(6, "0")}` ||
@@ -278,11 +294,24 @@ export class OfflineQueue {
         throw new Error("Invalid acknowledged coverage for current recovery batch");
       }
       const pending = sequences.get(receipt.sequence);
-      if (pending !== undefined && pending !== receipt.records) throw new Error("Ambiguous acknowledged coverage");
-      sequences.set(receipt.sequence, receipt.records);
+      if (pending && (pending.rows !== receipt.records || pending.hash !== receipt.payloadSha256 || pending.acknowledged)) {
+        throw new Error("Ambiguous acknowledged coverage");
+      }
+      if (evidence && receipt.accepted !== undefined && (!Number.isSafeInteger(receipt.accepted) ||
+        receipt.accepted < 0 || receipt.accepted + (receipt.rejected ?? 0) !== receipt.records)) {
+        throw new Error(`Durable chunks and receipts do not match completed extraction (${batchRef})`);
+      }
+      sequences.set(receipt.sequence, { rows: receipt.records, hash: receipt.payloadSha256, acknowledged: true });
       rejected += receipt.rejected ?? 0;
     }
-    return { rows: [...sequences.values()].reduce((total, count) => total + count, 0), rejected };
+    const ordered = [...sequences.entries()].sort(([left], [right]) => left - right);
+    const rows = ordered.reduce((total, [, chunk]) => total + chunk.rows, 0);
+    if (evidence && (ordered.length !== evidence.finalSequence || rows !== evidence.rows ||
+      ordered.some(([sequence, chunk], index) => sequence !== index + 1 || chunk.rows < 1) ||
+      extractionDigest(ordered.map(([, chunk]) => chunk.hash)) !== evidence.digest)) {
+      throw new Error(`Durable chunks and receipts do not match completed extraction (${batchRef})`);
+    }
+    return { rows, rejected, unacknowledged: ordered.filter(([, chunk]) => !chunk.acknowledged).length };
   }
 
   /** Remove local receipts only after Central completion and local watermark durability. */

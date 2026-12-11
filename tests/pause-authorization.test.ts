@@ -178,11 +178,13 @@ describe("every mutating path asks", () => {
     const calls = source.match(/await assertAgentSyncAllowed\(/g) ?? [];
     expect(calls.length).toBeGreaterThanOrEqual(4);
     for (const fn of ["startBatch", "upsertDrugMaster", "ingestUsageRecords", "completeBatch"]) {
-      const body = source.slice(source.indexOf(`export async function ${fn}`));
+      const start = source.indexOf(`export async function ${fn}(`);
+      const end = source.indexOf("\nexport ", start + 1);
+      expect(start).toBeGreaterThanOrEqual(0);
       expect(
-        body.slice(0, 600),
+        source.slice(start, end === -1 ? undefined : end),
         `${fn} must ask before it writes`,
-      ).toContain("assertAgentSyncAllowed");
+      ).toMatch(/await assertAgentSyncAllowed\(/);
     }
   });
 

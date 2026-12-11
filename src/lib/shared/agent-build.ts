@@ -45,6 +45,8 @@ export interface AgentCapabilities {
    * ever update on their own scheduled task.
    */
   remoteUpdate: boolean;
+  /** Acknowledges the exact successful Central Verify request. */
+  verifyRequestAck?: boolean;
 }
 
 export const NO_CAPABILITIES: AgentCapabilities = {
@@ -57,6 +59,7 @@ export const NO_CAPABILITIES: AgentCapabilities = {
   workerLock: false,
   boundedWorkerLog: false,
   remoteUpdate: false,
+  verifyRequestAck: false,
 };
 
 /**
@@ -80,6 +83,7 @@ export function parseCapabilities(raw: unknown): AgentCapabilities {
     workerLock: flag("workerLock"),
     boundedWorkerLog: flag("boundedWorkerLog"),
     remoteUpdate: flag("remoteUpdate"),
+    verifyRequestAck: flag("verifyRequestAck"),
   };
 }
 

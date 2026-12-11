@@ -34,6 +34,39 @@ export class SyncCompletionConflictError extends AgentAuthError {
   }
 }
 
+export function requiresBatchCoverage(version: string | null): boolean {
+  const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version ?? "");
+  if (!match) return false;
+  const [, major, minor, patch] = match.map(Number);
+  return major > 1 || (major === 1 && (minor > 1 || (minor === 1 && patch >= 22)));
+}
+
+export function assertBatchCoverage(input: {
+  batchRef: string;
+  sent: number;
+  accepted: number;
+  rejected: number;
+  ownedFacts: number;
+  chunkSize: number;
+  receipts: Array<{ chunkRef: string; payloadSha256: string; status: string; accepted: number; rejected: number }>;
+}): void {
+  let accepted = 0;
+  let rejected = 0;
+  const exactSequences = input.receipts.length === Math.ceil(input.sent / input.chunkSize) &&
+    input.receipts.every((receipt, index) => {
+      const ref = `${input.batchRef}:${String(index + 1).padStart(6, "0")}`;
+      const rows = Math.min(input.chunkSize, input.sent - index * input.chunkSize);
+      accepted += receipt.accepted;
+      rejected += receipt.rejected;
+      return receipt.chunkRef === ref && receipt.status === "COMPLETED" &&
+        /^[a-f0-9]{64}$/.test(receipt.payloadSha256) && receipt.accepted >= 0 &&
+        receipt.rejected >= 0 && receipt.accepted + receipt.rejected === rows;
+    });
+  if (!exactSequences || accepted !== input.accepted || rejected !== input.rejected || input.ownedFacts !== accepted) {
+    throw new SyncCompletionConflictError(`Receipt-backed coverage does not match the extracted batch (${input.batchRef})`);
+  }
+}
+
 function today(): string {
   return new Date().toISOString().slice(0, 10);
 }

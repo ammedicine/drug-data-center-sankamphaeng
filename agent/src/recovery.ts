@@ -4,6 +4,12 @@ import { dirname, resolve } from "node:path";
 import type { AgentStatus } from "./config";
 import type { QueuedChunk } from "./queue/queue";
 
+export interface ExtractionEvidence {
+  rows: number;
+  finalSequence: number;
+  digest: string;
+}
+
 export interface NormalSyncRecoveryManifest {
   schemaVersion: 1;
   intent: "NORMAL";
@@ -15,6 +21,7 @@ export interface NormalSyncRecoveryManifest {
   sourceVersion: string | null;
   recordsRead: number;
   recordsSent: number;
+  extraction?: ExtractionEvidence;
   verifiedThrough: string;
   phase: "UPLOADING" | "COMPLETING";
   createdAt: string;
@@ -36,7 +43,13 @@ function validate(value: NormalSyncRecoveryManifest): void {
     !Number.isInteger(value.recordsSent) ||
     value.recordsRead < 0 ||
     value.recordsSent < 0 ||
-    value.recordsSent > value.recordsRead ||
+    (value.extraction === undefined ? value.recordsSent > value.recordsRead :
+      (!value.extraction || !Number.isSafeInteger(value.extraction.rows) ||
+        value.extraction.rows !== value.recordsSent ||
+        !Number.isSafeInteger(value.extraction.finalSequence) ||
+        value.extraction.finalSequence < 0 || value.extraction.finalSequence > value.extraction.rows ||
+        (value.extraction.rows === 0) !== (value.extraction.finalSequence === 0) ||
+        !/^[a-f0-9]{64}$/.test(value.extraction.digest))) ||
     (value.phase !== "UPLOADING" && value.phase !== "COMPLETING")
   ) {
     throw new Error("Invalid normal-sync recovery manifest: recordsRead/recordsSent or identity mismatch");

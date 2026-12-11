@@ -5,11 +5,12 @@
  * Everything is written to the offline queue before it is uploaded, so a
  * network outage or a crash only delays delivery - it never loses data.
  */
-import type { AgentConfigResponse, DrugUsageRecord, HistoricalBackfillContext } from "@shared/canonical";
+import { syncUploadPayloadSha256, type AgentConfigResponse, type DrugUsageRecord, type HistoricalBackfillContext } from "@shared/canonical";
 import { classifyCentralFailure } from "@shared/agent-status";
 import {
   applySyncStartFloor,
   checkManualRange,
+  isSupersedableRecoveryError,
   type ManualRangeRefusal,
 } from "@shared/sync-control";
 
@@ -50,12 +51,13 @@ import {
 } from "./update-command";
 import { requestUpdateTaskRun } from "./updater";
 import { log } from "./logger";
-import { OfflineQueue, type QueuedChunk } from "./queue/queue";
+import { extractionDigest, OfflineQueue, type QueuedChunk } from "./queue/queue";
 import {
   applyGlobalSyncStartDatePolicy,
   globalSyncStartDateHeartbeatReport,
 } from "./global-sync-policy";
 import { resolveNetworkIdentity } from "./network";
+import { VerifyAcknowledgementStore } from "./verify-request";
 import {
   clearHistoricalBackfill,
   loadHistoricalBackfill,
@@ -103,23 +105,15 @@ export interface SyncOptions {
   to?: string | null;
   /** extract and queue, but do not upload (used by `doctor --dry-run`) */
   dryRun?: boolean;
-  /**
-   * Count both sides afterwards and repair the difference (default true).
-   * Set false for the repair runs themselves, so they cannot recurse.
-   */
+  /** Retained for historical backfill callers. Normal completion checks batch evidence. */
   reconcile?: boolean;
-  /**
-   * Compare monthly row counts with Central first and read only the months
-   * that differ (default true). Set false when the range must be read
-   * whatever the counts say - a repair run, or an operator asking for a
-   * specific window because they believe what is stored there is wrong.
-   */
+  /** Retained for internal callers. Aggregate equality cannot skip extraction. */
   skipMatchingMonths?: boolean;
   /** Explicit Central authorization; ordinary MANUAL_RANGE never has this. */
   historicalBackfill?: HistoricalBackfillContext;
 }
 
-/** What the after-sync count found. */
+/** Accounting for the extracted batch, or the historical backfill audit. */
 export interface Reconciliation {
   /** rows JHCIS holds in the window */
   expected: number;
@@ -242,7 +236,7 @@ export async function resolveRange(
    * every hourly run was three seconds of a รพ.สต.'s database server spent to
    * compute something that was then discarded.
    */
-  loadBounds: () => Promise<{ min: string | null; max: string | null }>,
+  loadBounds: (needed: { min: boolean; max: boolean }) => Promise<{ min: string | null; max: string | null }>,
   explicit: { from?: string | null; to?: string | null },
   /**
    * Earliest dispensing date this สถานบริการ collects.
@@ -281,7 +275,10 @@ export async function resolveRange(
     return { from: explicit.from, to: explicit.to };
   }
 
-  const bounds = await loadBounds();
+  const bounds = await loadBounds({
+    min: mode === "INITIAL" ? !explicit.from : mode !== "MANUAL_RANGE" && !watermark,
+    max: !explicit.to,
+  });
   const to = explicit.to ?? bounds.max ?? today();
 
   if (mode === "MANUAL_RANGE") {
@@ -332,6 +329,7 @@ export class SyncRunner {
   };
 
   private readonly credential = requireCredential();
+  private readonly verification = new VerifyAcknowledgementStore(dataDir(), this.credential.agentId);
   private readonly client = new CentralClient(this.credential.centralApiUrl, this.credential);
   private readonly queue = new OfflineQueue(dataDir());
   private readonly recovery = new NormalSyncRecoveryStore(dataDir());
@@ -535,7 +533,7 @@ export class SyncRunner {
             sample: result.rejects.slice(0, 3),
           });
         }
-        this.queue.ack(chunk, result.rejected);
+        this.queue.ack(chunk, result.rejected, result.accepted);
       } catch (error) {
         const permanent = error instanceof CentralApiError && error.permanent;
         const message = error instanceof CentralApiError && error.code === "BATCH_INVALIDATED"
@@ -708,27 +706,39 @@ export class SyncRunner {
       peakQueueChunks: 0,
       firstUploadAt: null,
     };
-    const db = new JhcisConnection();
+    let db: JhcisConnection | undefined;
     try {
-      const inspector = new SchemaInspector(db);
-      const { report, mapping } = await inspector.inspect();
-
-      if (!mapping) {
-        throw new Error(
-          `JHCIS schema ไม่รองรับการดึงข้อมูลการจ่ายยา: ${report.warnings.join("; ")}`,
-        );
-      }
-      const pcucode = report.pcucode;
-      if (!pcucode) throw new Error("ไม่สามารถอ่าน pcucode จาก JHCISDB ได้ (office.offid)");
-      if (pcucode !== this.credential.expectedPcucode) {
-        throw new Error(
-          `pcucode ของ JHCISDB (${pcucode}) ไม่ตรงกับสถานบริการที่ลงทะเบียนไว้ (${this.credential.expectedPcucode})`,
-        );
-      }
-
-      const extractor = new UsageExtractor(db, mapping);
       const manual = Boolean(options.explicitManual && !options.historicalBackfill && !options.dryRun);
       let recovery = options.historicalBackfill ? null : this.recovery.load();
+      const pcucode = this.credential.expectedPcucode;
+      const sameManual = (candidate: NormalSyncRecoveryManifest) => Boolean(candidate.pcucode === pcucode &&
+        candidate.explicitManual && !candidate.invalidated &&
+        (options.manualBatchRef ? candidate.batchRef === options.manualBatchRef :
+          !candidate.batchRef.startsWith("WEB-") &&
+          !isSupersedableRecoveryError(loadStatus().lastError, candidate.batchRef) &&
+          (options.from && options.to
+            ? candidate.rangeFrom === options.from && candidate.rangeTo === options.to
+            : candidate.mode === options.mode)));
+      // COMPLETING is after the master and upload drain. Modern durable proof
+      // can retry that same Central request even while JHCIS is unavailable.
+      const completing = Boolean(recovery?.phase === "COMPLETING" && recovery.extraction &&
+        recovery.pcucode === pcucode && !recovery.invalidated && !options.dryRun &&
+        (!manual || sameManual(recovery)));
+      let extractor: UsageExtractor | undefined;
+      let inspectedVersion: string | null = null;
+      if (!completing) {
+        db = new JhcisConnection();
+        const { report, mapping } = await new SchemaInspector(db).inspect({ includeDataQuality: false });
+        if (!mapping) {
+          throw new Error(`JHCIS schema ไม่รองรับการดึงข้อมูลการจ่ายยา: ${report.warnings.join("; ")}`);
+        }
+        if (!report.pcucode) throw new Error("ไม่สามารถอ่าน pcucode จาก JHCISDB ได้ (office.offid)");
+        if (report.pcucode !== pcucode) {
+          throw new Error(`pcucode ของ JHCISDB (${report.pcucode}) ไม่ตรงกับสถานบริการที่ลงทะเบียนไว้ (${pcucode})`);
+        }
+        extractor = new UsageExtractor(db, mapping);
+        inspectedVersion = report.jhcisVersion ?? report.mysqlVersion;
+      }
       let deferred = options.historicalBackfill ? [] : this.recovery.deferred();
       const held = new Set(deferred.map((candidate) => candidate.batchRef));
       const eligiblePending = !recovery && !options.historicalBackfill
@@ -746,13 +756,6 @@ export class SyncRunner {
         }
         if (recovery) this.recovery.save(recovery);
       }
-      const sameManual = (candidate: NormalSyncRecoveryManifest) => Boolean(candidate.pcucode === pcucode &&
-        candidate.explicitManual && !candidate.invalidated &&
-        (options.manualBatchRef ? candidate.batchRef === options.manualBatchRef :
-          !candidate.batchRef.startsWith("WEB-") &&
-          (options.from && options.to
-            ? candidate.rangeFrom === options.from && candidate.rangeTo === options.to
-            : candidate.mode === options.mode)));
       let displaced: NormalSyncRecoveryManifest | undefined;
       if (manual && recovery && !sameManual(recovery)) {
         this.recovery.defer(recovery);
@@ -763,105 +766,41 @@ export class SyncRunner {
       const resumingExistingBatch = Boolean(recovery);
       // Memoised so a mode that does need the bounds still pays for them once.
       let bounds: { min: string | null; max: string | null } | null = null;
-      const loadBounds = async (): Promise<{ min: string | null; max: string | null }> => {
+      const loadBounds = async (needed: { min: boolean; max: boolean }): Promise<{ min: string | null; max: string | null }> => {
+        if (!extractor) throw new Error("A fresh sync range requires a verified source connection");
         if (!bounds) {
           const [min, max] = await Promise.all([
-            extractor.minUsageDate(pcucode),
-            extractor.maxUsageDate(pcucode),
+            needed.min ? extractor.minUsageDate(pcucode) : null,
+            needed.max ? extractor.maxUsageDate(pcucode) : null,
           ]);
           bounds = { min, max };
         }
         return bounds;
       };
+      // A routine catch-up closes a bounded calendar window. Using the latest
+      // dispensing date to choose its end would scan historical usage first.
+      const scheduledWindow = options.mode === "INCREMENTAL" && !options.explicitManual &&
+        !options.manualBatchRef && !options.historicalBackfill && !options.dryRun &&
+        Boolean(loadState().lastSyncedVisitDate);
       const requested = recovery
         ? { from: recovery.rangeFrom, to: recovery.rangeTo }
-        : await resolveRange(options.mode, this.credential, loadBounds, options);
-      const sourceVersion = report.jhcisVersion ?? report.mysqlVersion;
+        : await resolveRange(options.mode, this.credential, loadBounds,
+          scheduledWindow ? { ...options, to: options.to ?? today() } : options);
+      if (recovery && recovery.pcucode !== pcucode) throw new Error("Recovery facility identity changed");
+      const sourceVersion = recovery ? recovery.sourceVersion : inspectedVersion;
 
-      // Read only what the centre is missing.
-      //
-      // An incremental run re-reads reprocessDays behind the watermark every
-      // time, to catch visits keyed in late. On an hourly schedule that is the
-      // same week of rows extracted from JHCIS and pushed over the wire again
-      // and again, almost always to be discarded centrally as duplicates -
-      // load on the รพ.สต. server for nothing.
-      //
-      // Comparing row counts per month first is two cheap queries, and when
-      // they agree there is nothing to do at all. Only the months that differ
-      // are read, and the range is narrowed to span just those.
-      // Only an INCREMENTAL run may skip: it is the one that repeats on a
-      // schedule and re-reads the same days. A range someone asked for
-      // explicitly - MANUAL_RANGE, a repair, a first full read - is read as
-      // asked, because the reason for asking is usually that what is stored
-      // for those days is not trusted, and counts alone would not show that.
-      const maySkip = !manual && !recovery && (options.skipMatchingMonths ?? options.mode === "INCREMENTAL");
-      const range = maySkip
-        ? await this.narrowToMissing(extractor, pcucode, requested)
-        : requested;
+      // Aggregate monthly counts cannot establish coverage of this range.
+      const range = requested;
 
-      if (!range) {
-        log.info("ไม่มีอะไรต้องดึง ข้อมูลที่ศูนย์กลางตรงกับ JHCIS แล้ว", {
-          from: requested.from,
-          to: requested.to,
-        });
-        writeStatus({
-          phase: "done",
-          message: `ข้อมูลตรงกันแล้ว (${requested.from} ถึง ${requested.to}) ไม่ต้องดึงซ้ำ`,
-          total: 0,
-          extracted: 0,
-          uploaded: 0,
-          pendingChunks: this.queue.count("PENDING"),
-          jhcisConnected: true,
-          lastError: null,
-          syncPhase: "SUCCESS",
-          jhcisState: "CONNECTED",
-          jhcisCheckedAt: new Date().toISOString(),
-          rangeFrom: requested.from,
-          rangeTo: requested.to,
-          recordsExpected: 0,
-          recordsExtracted: 0,
-          recordsQueued: 0,
-          recordsUploaded: 0,
-          recordsAccepted: 0,
-          recordsRejected: 0,
-          lastProgressAt: new Date().toISOString(),
-        });
-        const flushed = await this.flushQueue();
-
-        // Checking every month and finding nothing missing is progress, and it
-        // has to be recorded as such. It was not: the run returned here without
-        // opening a batch, so nothing ever advanced the watermark, and an agent
-        // whose สถานบริการ was already complete - a re-enrolled one, for
-        // instance - would verify the same span again on every schedule and
-        // never move forward.
-        //
-        // A batch of nothing, closed as completed, says exactly that: this
-        // range was verified, no rows needed moving. It goes through the same
-        // authenticated start/complete pair as any other batch, so the centre
-        // decides what to record and the agent cannot assert progress it has
-        // not demonstrated.
-        if (!options.dryRun && flushed.remaining === 0) {
-          await this.recordVerifiedRange(pcucode, requested, options.mode);
-        }
-
-        return {
-          batchRef: "",
-          mode: options.mode,
-          rangeFrom: requested.from,
-          rangeTo: requested.to,
-          recordsRead: 0,
-          recordsSent: 0,
-          accepted: flushed.accepted,
-          rejected: flushed.rejected,
-          pendingChunks: flushed.remaining,
-          reconciliation: null,
-        };
+      let recordsRead = recovery?.recordsRead;
+      if (recordsRead === undefined) {
+        if (!extractor) throw new Error("A fresh sync batch requires a verified source connection");
+        // The existing recordsRead field is an estimate. Zero here means no
+        // estimate was taken, not an empty window. EOF records the actual count.
+        recordsRead = scheduledWindow ? 0 : await extractor.countUsage(pcucode, range.from, range.to);
       }
-
-      const recordsRead = recovery?.recordsRead ?? await extractor.countUsage(pcucode, range.from, range.to);
       const batchRef = recovery?.batchRef ?? options.historicalBackfill?.batchRef ?? options.manualBatchRef ?? nextBatchRef();
-      const scopedBatch = manual || recovery || deferred.length > 0 || options.historicalBackfill
-        ? batchRef : undefined;
+      if (recovery?.extraction) this.queue.durableCoverage(batchRef, recovery.extraction);
       const recoveryEvidence = loadStatus();
 
       writeStatus({
@@ -871,15 +810,13 @@ export class SyncRunner {
         extracted: 0,
         uploaded: 0,
         batchRef,
-        jhcisConnected: true,
+        ...(extractor ? { jhcisConnected: true, jhcisState: "CONNECTED", jhcisCheckedAt: new Date().toISOString() } : {}),
         lastError: null,
         // Published before a single row is read, so a screen can say which
         // days are being worked on instead of showing a bar with no subject,
         // and every counter starts from zero for this run rather than
         // carrying the previous one's totals.
         syncPhase: "READING",
-        jhcisState: "CONNECTED",
-        jhcisCheckedAt: new Date().toISOString(),
         rangeFrom: range.from,
         rangeTo: range.to,
         recordsExpected: recordsRead,
@@ -913,7 +850,7 @@ export class SyncRunner {
             sourceVersion,
             recordsRead,
             recordsSent: 0,
-            verifiedThrough: clampToToday(range === requested ? range.to : requested.to),
+            verifiedThrough: clampToToday(range.to),
             phase: "UPLOADING",
             createdAt: new Date().toISOString(),
             ...(manual ? {
@@ -961,18 +898,15 @@ export class SyncRunner {
 
       // 1. Extract + queue. Nothing is uploaded before it is durable on disk.
       let sequence = 0;
-      let recordsSent = recovery?.recordsSent ?? 0;
+      let recordsSent = recovery?.extraction?.rows ?? 0;
       let buffer: DrugUsageRecord[] = [];
+      const hashes: string[] = [];
 
       const flushBuffer = () => {
         if (!buffer.length) return;
-        this.queue.enqueue({
-          batchRef,
-          sequence: ++sequence,
-          pcucode,
-          sourceVersion,
-          records: buffer,
-        });
+        const chunk = { batchRef, sequence: ++sequence, pcucode, sourceVersion, records: buffer };
+        this.queue.enqueue(chunk);
+        if (recovery) hashes.push(syncUploadPayloadSha256(chunk));
         recordsSent += buffer.length;
         buffer = [];
         writeStatus({
@@ -994,37 +928,24 @@ export class SyncRunner {
       // read. When the queue reaches MAX_PENDING_CHUNKS the reader waits: a
       // slow link must not turn into a quarter of a million rows held in a
       // process that could be killed at any moment.
-      const pendingRecoveryRows = this.queue
-        .list("PENDING")
-        .filter((chunk) => chunk.batchRef === batchRef)
-        .reduce((sum, chunk) => sum + chunk.records.length, 0);
-      const durableRows = resumingExistingBatch ? this.queue.durableCoverage(batchRef).rows : 0;
-      const extractionAlreadyDurable = Boolean(
-        resumingExistingBatch &&
-          recovery &&
-          (recovery.phase === "COMPLETING" ||
-            durableRows === recovery.recordsRead ||
-            (recoveryEvidence.batchRef === batchRef ? recoveryEvidence.recordsAccepted + recoveryEvidence.recordsRejected : 0) + pendingRecoveryRows ===
-              recovery.recordsRead),
-      );
+      // Old manifests must prove EOF by reading again. Existing receipts are
+      // matched against regenerated payloads before any acknowledged ID is reused.
+      const extractionAlreadyDurable = Boolean(recovery?.extraction);
+      let extractionPaused = false;
       extractStartedAt = Date.now();
       const pipeline = { producerDone: false, uploaderStalled: false };
       const delivered = { accepted: 0, rejected: 0 };
       const uploader = options.dryRun
         ? Promise.resolve()
-        : this.consumeQueue(pipeline, delivered, scopedBatch, Boolean(options.historicalBackfill));
+        : this.consumeQueue(pipeline, delivered, batchRef, Boolean(options.historicalBackfill));
 
       try {
-        if (extractionAlreadyDurable && recovery?.phase !== "COMPLETING") {
-          // The process may have exited after writing its last chunk, before
-          // it persisted the extracted count in the manifest.
-          recordsSent = recordsRead;
-        }
         if (!extractionAlreadyDurable) {
-          recordsSent = 0;
-          for await (const page of extractor.streamUsage(pcucode, range.from, range.to, EXTRACT_PAGE_SIZE)) {
+          if (!extractor) throw new Error("Incomplete extraction requires a verified source connection");
+          extractPages: for await (const page of extractor.streamUsage(pcucode, range.from, range.to, EXTRACT_PAGE_SIZE)) {
             // Stop at a page boundary before producing any more chunks.
             if (!options.historicalBackfill && shouldStopForPause()) {
+              extractionPaused = true;
               beginPauseHandover();
               log.info("หยุดอ่านข้อมูลจาก JHCIS ตามคำสั่งผู้ดูแลระบบส่วนกลาง");
               break;
@@ -1033,20 +954,37 @@ export class SyncRunner {
               buffer.push(record);
               if (buffer.length >= DEFAULT_CHUNK_SIZE) {
                 flushBuffer();
-                if (!options.dryRun) await this.awaitQueueSpace(pipeline, scopedBatch);
+                if (!options.dryRun) await this.awaitQueueSpace(pipeline, batchRef);
+                if (recovery && shouldStopForPause()) {
+                  extractionPaused = true;
+                  beginPauseHandover();
+                  break extractPages;
+                }
               }
             }
           }
-          flushBuffer();
+          if (!extractionPaused && (!recovery || !shouldStopForPause())) {
+            flushBuffer();
+            if (recovery) {
+              const extraction = { rows: recordsSent, finalSequence: sequence, digest: extractionDigest(hashes) };
+              this.queue.durableCoverage(batchRef, extraction);
+              recovery = { ...recovery, recordsSent, extraction, phase: "UPLOADING" };
+              this.recovery.save(recovery);
+            }
+          }
         }
       } finally {
         extractEndedAt = Date.now();
         pipeline.producerDone = true;
         await uploader;
       }
-      if (recovery && !options.historicalBackfill) {
-        recovery = { ...recovery, recordsSent, phase: "UPLOADING" };
-        this.recovery.save(recovery);
+      if (recovery && (!recovery.extraction || shouldStopForPause())) {
+        return {
+          batchRef, mode: options.mode, rangeFrom: range.from, rangeTo: range.to,
+          recordsRead, recordsSent, accepted: delivered.accepted, rejected: delivered.rejected,
+          pendingChunks: this.queue.count("PENDING", batchRef) + this.queue.count("FAILED", batchRef),
+          reconciliation: null,
+        };
       }
 
       if (options.dryRun) {
@@ -1068,32 +1006,33 @@ export class SyncRunner {
       // 2. Drug master, the whole of cdrug in pages. A failure here must NOT
       // abort the run: the usage rows are already durable in the queue, and the
       // master is re-sent every sync.
-      let masterSent = 0;
-      try {
-        if (options.historicalBackfill) throw new Error("HISTORICAL_MASTER_SKIPPED");
-        for await (const page of extractor.streamDrugMaster()) {
-          await withRetry(
-            () =>
-              this.client.upload({
-                batchRef,
-                pcucode,
-                sourceVersion,
-                drugs: page,
-                records: [],
-              }),
-            { label: "upload drug master", stopOnSyncPaused: !options.historicalBackfill },
-          );
-          masterSent += page.length;
+      if (options.historicalBackfill) {
+        log.info("historical backfill leaves the drug master unchanged", { batchRef });
+      } else if (extractor && recovery?.phase !== "COMPLETING") {
+        let masterSent = 0;
+        try {
+          for await (const page of extractor.streamDrugMaster()) {
+            await withRetry(
+              () =>
+                this.client.upload({
+                  batchRef,
+                  pcucode,
+                  sourceVersion,
+                  drugs: page,
+                  records: [],
+                }),
+              { label: "upload drug master", stopOnSyncPaused: true },
+            );
+            masterSent += page.length;
+          }
+          log.info("drug master uploaded", { batchRef, drugs: masterSent });
+        } catch (error) {
+          log.warn("drug master upload failed - continuing with usage records", {
+            batchRef,
+            sent: masterSent,
+            error: error instanceof Error ? error.message : String(error),
+          });
         }
-        log.info("drug master uploaded", { batchRef, drugs: masterSent });
-      } catch (error) {
-        if (error instanceof Error && error.message === "HISTORICAL_MASTER_SKIPPED") {
-          log.info("historical backfill leaves the drug master unchanged", { batchRef });
-        } else log.warn("drug master upload failed - continuing with usage records", {
-          batchRef,
-          sent: masterSent,
-          error: error instanceof Error ? error.message : String(error),
-        });
       }
 
       // 3. Anything still queued: chunks the uploader could not deliver while
@@ -1101,7 +1040,7 @@ export class SyncRunner {
       //    what the uploader already delivered plus whatever this last pass
       //    manages, so accepted and rejected count every row once.
       const drained = await this.flushQueue(
-        scopedBatch,
+        batchRef,
         Boolean(options.historicalBackfill),
       );
       const flushed = {
@@ -1134,26 +1073,27 @@ export class SyncRunner {
         };
       }
 
-      // 4. Count both sides before calling the run a success.
-      //
-      // Every step so far can report success and still leave a hole: a dropped
-      // connection between chunks, a chunk the server refused for a reason the
-      // agent treated as permanent, a PC restarted mid-run. Comparing the row
-      // count JHCIS has for this window with what the central database ended up
-      // holding is the only check that actually proves nothing was lost.
+      // Reconcile the exact extraction against its durable upload ledger.
+      // Central independently checks receipt-backed fact ownership on completion.
       let reconciliation: Reconciliation | null = null;
-      if (options.reconcile !== false && !options.dryRun && flushed.remaining === 0) {
+      if (recovery?.extraction) {
+        const coverage = this.queue.durableCoverage(batchRef, recovery.extraction);
+        if (coverage.unacknowledged) throw new Error("Completed extraction still has unacknowledged chunks");
+        reconciliation = {
+          expected: recovery.extraction.rows,
+          central: coverage.rows - coverage.rejected,
+          rejected: coverage.rejected,
+          gap: 0,
+          repairedRows: 0,
+          repairedMonths: [],
+        };
+      } else if (options.historicalBackfill && options.reconcile !== false && flushed.remaining === 0) {
         reconciliation = await this.reconcile({
-          extractor,
-          pcucode,
-          from: range.from,
-          to: range.to,
-          expected: recordsRead,
+          from: range.from, to: range.to, pcucode, expected: recordsRead,
           rejected: Math.max(
             flushed.rejected + (recoveryEvidence.batchRef === batchRef ? recoveryEvidence.recordsRejected : 0),
             this.queue.durableCoverage(batchRef).rejected,
           ),
-          repair: !options.historicalBackfill && !resumingExistingBatch && !recovery?.explicitManual,
         });
       }
 
@@ -1181,33 +1121,8 @@ export class SyncRunner {
         };
       }
 
-      // How far this run has actually verified.
-      //
-      // `range` is only the part that needed reading. When months were skipped
-      // they were skipped because they were compared and found complete, so
-      // the run has verified everything up to the end of what was asked for,
-      // not merely up to the end of the last month it happened to upload.
-      // Reporting `range.to` pinned the watermark to that month and the next
-      // run started from there again.
-      //
-      // Only when the run succeeded: a failed or partial run has verified
-      // nothing, and `complete` already carries the queue and the post-sync
-      // count comparison.
-      // Never past today, whatever the range asked for.
-      //
-      // `agent verify` repairs a month at a time, so repairing the current
-      // month asks for 2026-09-01..2026-09-30 and a completed run would report
-      // the 30th as verified while standing on the 10th. Production 05957 did
-      // exactly that. The next incremental run then computed its start from
-      // the watermark and its end from the newest row that exists, producing
-      // from 2026-09-23 to 2026-09-10 - a range that selects nothing - so the
-      // สถานบริการ would have collected nothing at all until October.
-      //
-      // Today is the honest ceiling: a day that has not happened cannot have
-      // been verified. Deliberately not MAX(usageDate), because a day with no
-      // dispensing is still a day that was checked and found empty, and using
-      // the newest row would stall the watermark on quiet สถานบริการ.
-      const verifiedThrough = clampToToday(range === requested ? range.to : requested.to);
+      // Keep the original completion watermark stable across response loss.
+      const verifiedThrough = recovery?.verifiedThrough ?? clampToToday(range.to);
       if (options.historicalBackfill && flushed.remaining > 0) {
         return {
           batchRef, mode: options.mode, rangeFrom: range.from, rangeTo: range.to,
@@ -1255,7 +1170,8 @@ export class SyncRunner {
         const state = loadState();
         saveState({
           ...state,
-          lastSyncedVisitDate: verifiedThrough,
+          lastSyncedVisitDate: state.lastSyncedVisitDate && state.lastSyncedVisitDate > verifiedThrough
+            ? state.lastSyncedVisitDate : verifiedThrough,
           lastSyncAt: new Date().toISOString(),
         });
         if (recovery) {
@@ -1276,7 +1192,7 @@ export class SyncRunner {
       writeStatus({
         phase: complete ? "done" : "error",
         message: complete
-          ? `ซิงก์สำเร็จและตรวจสอบครบ ${recordsSent.toLocaleString("th-TH")} รายการ`
+          ? `ซิงก์สำเร็จ ศูนย์กลางยืนยันชุดข้อมูล ${recordsSent.toLocaleString("th-TH")} รายการ`
           : flushed.remaining
             ? `ยังมี ${flushed.remaining} ชุดข้อมูลที่ส่งไม่สำเร็จ`
             : `ตรวจสอบแล้วยังขาด ${reconciliation?.gap ?? 0} รายการ`,
@@ -1337,233 +1253,28 @@ export class SyncRunner {
       // pause look like a handover from a run that had already ended.
       markRunInFlight(false);
       if (syncPaused()) completePauseHandover();
-      await db.close();
+      await db?.close();
     }
   }
 
-  /**
-   * Counts the window on both sides and repairs the difference once.
-   *
-   * A remaining gap that matches the rows the server rejected is not a loss -
-   * those rows exist in JHCIS but cannot be stored (an empty drugcode, for
-   * example) and their reasons are recorded in sync_rejects. Anything else is
-   * reported as a real gap so the batch is not marked successful.
-   */
+  /** Historical review remains separate from normal recovery evidence. */
   private async reconcile(input: {
-    extractor: UsageExtractor;
     pcucode: string;
     from: string;
     to: string;
     expected: number;
     rejected: number;
-    repair?: boolean;
   }): Promise<Reconciliation> {
-    const countCentral = async (): Promise<number> => {
-      const audit = await withRetry(
-        () => this.client.audit({ pcucode: input.pcucode, from: input.from, to: input.to }),
-        { label: "post-sync audit" },
-      );
-      return audit.months.reduce((sum, month) => sum + month.rows, 0);
-    };
-
-    writeStatus({ message: "กำลังตรวจสอบความครบถ้วนหลังซิงก์" });
-
-    let central = await countCentral();
-    const repairedMonths: string[] = [];
-    let repairedRows = 0;
-
-    if (central < input.expected && input.repair !== false) {
-      // Narrow the hole down to the months that actually differ, so a repair
-      // moves a few hundred rows rather than the whole window again.
-      const [localMonths, remote] = await Promise.all([
-        input.extractor.monthlyTally(input.pcucode, input.from, input.to),
-        withRetry(
-          () => this.client.audit({ pcucode: input.pcucode, from: input.from, to: input.to }),
-          { label: "post-sync audit detail" },
-        ),
-      ]);
-      const centralByMonth = new Map(remote.months.map((row) => [row.month, row.rows]));
-
-      for (const month of localMonths) {
-        if ((centralByMonth.get(month.month) ?? 0) === month.rows) continue;
-
-        const start = `${month.month}-01`;
-        const endDate = new Date(`${month.month}-01T00:00:00Z`);
-        endDate.setUTCMonth(endDate.getUTCMonth() + 1);
-        endDate.setUTCDate(0);
-        const end = endDate.toISOString().slice(0, 10);
-
-        log.warn("gap found after sync, repairing month", {
-          month: month.month,
-          jhcis: month.rows,
-          central: centralByMonth.get(month.month) ?? 0,
-        });
-        writeStatus({ message: `พบข้อมูลขาด กำลังซิงก์ซ้ำเดือน ${month.month}` });
-
-        // reconcile:false - this repair must not start another reconcile loop.
-        const repair = await this.run({
-          mode: "MANUAL_RANGE",
-          from: start,
-          to: end,
-          reconcile: false,
-        });
-        repairedMonths.push(month.month);
-        repairedRows += repair.recordsSent;
-      }
-
-      central = await countCentral();
-    }
-
-    const gap = Math.max(0, input.expected - central - input.rejected);
+    const audit = await withRetry(
+      () => this.client.audit({ pcucode: input.pcucode, from: input.from, to: input.to }),
+      { label: "post-sync audit" },
+    );
+    const central = audit.months.reduce((sum, month) => sum + month.rows, 0);
     return {
-      expected: input.expected,
-      central,
-      rejected: input.rejected,
-      gap,
-      repairedRows,
-      repairedMonths,
+      expected: input.expected, central, rejected: input.rejected,
+      gap: Math.max(0, input.expected - central - input.rejected),
+      repairedRows: 0, repairedMonths: [],
     };
-  }
-
-  /**
-   * Compares JHCIS with the central database month by month and re-sends only
-   * the months that differ.
-   *
-   * Every individual batch can report success and the data still end up
-   * incomplete - an upload interrupted halfway, a PC restarted mid-run, a
-   * migration applied late. Counting both sides is the only honest way to know,
-   * and re-sending is safe because every row is keyed deterministically.
-   */
-  /**
-   * Narrows a range to the months Central does not already match.
-   *
-   * Returns null when every month agrees, which means there is nothing to
-   * read at all. Comparison is by row count per month: JHCIS is
-   * append-mostly, so a month whose count matches is a month nobody has
-   * touched. An edit that leaves the count unchanged would not be noticed
-   * here - "ตรวจสอบความครบถ้วน" exists for that, and a range asked for
-   * explicitly is read whatever the counts say.
-   *
-   * A failure to reach Central is not a reason to skip: it falls back to
-   * reading the whole range, which is what would have happened anyway.
-   */
-  /**
-   * Records that a range was checked and needed nothing, so progress moves.
-   *
-   * Uses the ordinary start/complete pair rather than anything new: the centre
-   * still decides whether to accept the completion, the batch is visible in
-   * the history like any other, and no endpoint exists that would let an agent
-   * claim progress without going through it. A batch that reads and sends
-   * nothing is the honest description of what happened.
-   *
-   * Failure here is not fatal. The range genuinely was verified; if the centre
-   * could not be told, the next run compares the same months again and says so
-   * then. Losing the note is cheaper than failing a run that found no fault.
-   */
-  private async recordVerifiedRange(
-    pcucode: string,
-    range: { from: string; to: string },
-    mode: SyncMode,
-  ): Promise<void> {
-    // Only when it would actually move something.
-    //
-    // Without this, an agent that is fully caught up opens one of these on
-    // every scheduled run for ever: hourly, that is 24 batches a day each, and
-    // 15 สถานบริการ turn the batch history into 130,000 rows a year that all
-    // say "nothing happened". The canary showed the shape of it - 115 of its
-    // 136 batches were empty. The watermark is what these exist to advance, so
-    // when it is already at or past the end of the range there is nothing to
-    // advance and nothing worth recording. A day with new visits still moves
-    // `to` forward and still gets its one batch.
-    const before = loadState();
-    if (before.lastSyncedVisitDate && before.lastSyncedVisitDate >= range.to) {
-      log.info("ตรวจครบแล้วและความคืบหน้าอยู่ที่วันนี้อยู่แล้ว ไม่ต้องเปิด batch", {
-        through: range.to,
-      });
-      return;
-    }
-
-    const batchRef = nextBatchRef();
-    try {
-      await withRetry(
-        () =>
-          this.client.startSync({
-            batchRef,
-            mode,
-            rangeFrom: range.from,
-            rangeTo: range.to,
-            pcucode,
-            recordsRead: 0,
-          }),
-        { label: "verified range start" },
-      );
-      await withRetry(
-        () =>
-          this.client.completeSync({
-            batchRef,
-            status: "COMPLETED",
-            recordsRead: 0,
-            recordsSent: 0,
-            lastVisitDate: clampToToday(range.to),
-            errorMessage: null,
-          }),
-        { label: "verified range complete" },
-      );
-      const state = loadState();
-      saveState({
-        ...state,
-        lastSyncedVisitDate: clampToToday(range.to),
-        lastSyncAt: new Date().toISOString(),
-      });
-      log.info("บันทึกว่าตรวจครบถึงวันที่แล้ว", { through: range.to, batchRef });
-    } catch (error) {
-      log.warn("บันทึกผลการตรวจกับศูนย์กลางไม่สำเร็จ จะตรวจใหม่รอบหน้า", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  }
-
-  private async narrowToMissing(
-    extractor: UsageExtractor,
-    pcucode: string,
-    range: { from: string; to: string },
-  ): Promise<{ from: string; to: string } | null> {
-    let local: Array<{ month: string; rows: number }>;
-    let remote: Array<{ month: string; rows: number }>;
-    try {
-      [local, remote] = await Promise.all([
-        extractor.monthlyTally(pcucode, range.from, range.to),
-        withRetry(() => this.client.audit({ pcucode, from: range.from, to: range.to }), {
-          label: "audit",
-        }).then((response) => response.months),
-      ]);
-    } catch (error) {
-      log.warn("เทียบจำนวนกับศูนย์กลางไม่สำเร็จ จะดึงทั้งช่วงตามปกติ", {
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return range;
-    }
-
-    const centralByMonth = new Map(remote.map((row) => [row.month, row.rows]));
-    const differing = local
-      .filter((row) => (centralByMonth.get(row.month) ?? 0) !== row.rows)
-      .map((row) => row.month)
-      .sort();
-
-    if (!differing.length) return null;
-
-    // Span the differing months, clamped to what was asked for: a month is
-    // read whole because that is the resolution the counts are compared at.
-    const first = `${differing[0]}-01`;
-    const lastMonth = new Date(`${differing[differing.length - 1]}-01T00:00:00Z`);
-    lastMonth.setUTCMonth(lastMonth.getUTCMonth() + 1);
-    lastMonth.setUTCDate(0);
-    const last = lastMonth.toISOString().slice(0, 10);
-
-    const from = first > range.from ? first : range.from;
-    const to = last < range.to ? last : range.to;
-    log.info("ดึงเฉพาะเดือนที่ยังไม่ตรงกัน", { months: differing, from, to });
-    return { from, to };
   }
 
   /**
@@ -1595,7 +1306,7 @@ export class SyncRunner {
     }
     const db = new JhcisConnection();
     try {
-      const { report, mapping } = await new SchemaInspector(db).inspect();
+      const { report, mapping } = await new SchemaInspector(db).inspect({ includeDataQuality: false });
       if (!mapping || !report.pcucode) throw new Error("อ่านโครงสร้าง JHCIS ไม่สำเร็จ");
       const pcucode = report.pcucode;
       if (pcucode !== this.credential.expectedPcucode) {
@@ -1605,12 +1316,11 @@ export class SyncRunner {
       }
 
       const extractor = new UsageExtractor(db, mapping);
-      const [min, max] = await Promise.all([
-        extractor.minUsageDate(pcucode),
-        extractor.maxUsageDate(pcucode),
-      ]);
-      const from = options.from ?? min ?? today();
-      const to = options.to ?? max ?? today();
+      // Include months where every source row was deleted. Source MIN/MAX
+      // would hide Central-only months at either end.
+      const floor = syncStartDate();
+      const from = options.from ?? floor;
+      const to = options.to ?? today();
 
       writeStatus({
         phase: "starting",
@@ -1626,33 +1336,38 @@ export class SyncRunner {
         withRetry(() => this.client.audit({ pcucode, from, to }), { label: "audit" }),
       ]);
 
+      const sourceByMonth = new Map(local.map((row) => [row.month, row.rows]));
       const centralByMonth = new Map(remote.months.map((row) => [row.month, row.rows]));
-      const mismatched = local
-        .map((row) => ({
-          month: row.month,
-          jhcis: row.rows,
-          central: centralByMonth.get(row.month) ?? 0,
-        }))
-        .filter((row) => row.jhcis !== row.central);
+      const months = [...new Set([...sourceByMonth.keys(), ...centralByMonth.keys()])].sort();
+      const mismatched = months.map((month) => ({
+        month,
+        jhcis: sourceByMonth.get(month) ?? 0,
+        central: centralByMonth.get(month) ?? 0,
+      })).filter((row) => row.jhcis !== row.central);
 
       log.info("verify finished", {
         from,
         to,
-        months: local.length,
+        months: months.length,
         mismatched: mismatched.length,
       });
 
       let repaired = 0;
-      const unresolved: Array<{ month: string; jhcis: number; central: number }> = [];
+      let unresolved = mismatched;
 
-      if (options.repair !== false && mismatched.length) {
+      const deficits = mismatched.filter((row) => row.jhcis > row.central);
+      if (options.repair !== false && deficits.length) {
         await db.close();
-        for (const gap of mismatched) {
-          const start = `${gap.month}-01`;
+        for (const gap of deficits) {
+          if (syncPaused()) return { checked: months.length, mismatched, unresolved, repaired, skipped: "PAUSED" };
+          const monthStart = `${gap.month}-01`;
+          const start = applySyncStartFloor(monthStart < from ? from : monthStart, floor);
           const endDate = new Date(`${gap.month}-01T00:00:00Z`);
           endDate.setUTCMonth(endDate.getUTCMonth() + 1);
           endDate.setUTCDate(0);
-          const end = endDate.toISOString().slice(0, 10);
+          const monthEnd = endDate.toISOString().slice(0, 10);
+          const end = monthEnd > to ? to : monthEnd;
+          if (start > end) continue;
           log.info("repairing month", { month: gap.month, jhcis: gap.jhcis, central: gap.central });
           const result = await this.run({ mode: "MANUAL_RANGE", from: start, to: end });
           repaired += result.recordsSent;
@@ -1666,28 +1381,33 @@ export class SyncRunner {
           label: "audit re-check",
         });
         const afterByMonth = new Map(after.months.map((row) => [row.month, row.rows]));
-        for (const gap of mismatched) {
-          const central = afterByMonth.get(gap.month) ?? 0;
-          if (central !== gap.jhcis) {
-            unresolved.push({ month: gap.month, jhcis: gap.jhcis, central });
-          }
-        }
-        if (unresolved.length) {
-          log.warn("months that could not be reconciled", { unresolved });
-        }
+        unresolved = [...new Set([...sourceByMonth.keys(), ...afterByMonth.keys()])]
+          .sort().map((month) => ({
+            month, jhcis: sourceByMonth.get(month) ?? 0, central: afterByMonth.get(month) ?? 0,
+          })).filter((row) => row.jhcis !== row.central);
       }
+      if (unresolved.length) log.warn("monthly count differences remain", { unresolved });
 
       writeStatus({
-        phase: mismatched.length ? "done" : "done",
-        message: mismatched.length
-          ? `ซ่อมข้อมูล ${mismatched.length} เดือน (${repaired.toLocaleString("th-TH")} รายการ)`
-          : "ข้อมูลครบถ้วนตรงกับ JHCIS",
+        phase: unresolved.length ? "error" : "done",
+        message: unresolved.length
+          ? `ยอดรายเดือนยังต่างกัน ${unresolved.length} เดือน (ไม่มีการลบข้อมูล)`
+          : "ยอดรายเดือนตรงกัน ยังไม่ได้ยืนยันข้อมูลรายรายการ",
       });
 
-      return { checked: local.length, mismatched, unresolved, repaired, skipped: null };
+      return { checked: months.length, mismatched, unresolved, repaired, skipped: null };
     } finally {
       await db.close().catch(() => undefined);
     }
+  }
+
+  async verifyRequested(requestId?: string | null): Promise<boolean> {
+    const completed = requestId ? this.verification.load() : undefined;
+    if (requestId && completed && completed.requestId >= requestId) return true;
+    const result = await this.verify();
+    if (result.skipped || result.unresolved.length || syncPaused()) return false;
+    if (requestId) this.verification.save(requestId);
+    return true;
   }
 
   /**
@@ -1706,6 +1426,7 @@ export class SyncRunner {
      * request started a sync again on every heartbeat.
      */
     syncRanAt?: string,
+    reportVerifyAcknowledgement = false,
   ): Promise<AgentConfigResponse> {
     const db = new JhcisConnection();
     let jhcisConnected = false;
@@ -1722,7 +1443,7 @@ export class SyncRunner {
       jhcisConnected = true;
       report = (
         await withDeadline(
-          new SchemaInspector(db).inspect(),
+          new SchemaInspector(db).inspect({ includeDataQuality: false }),
           JHCIS_PROBE_TIMEOUT_MS,
           "อ่านโครงสร้าง JHCIS",
         )
@@ -1751,6 +1472,15 @@ export class SyncRunner {
     writeStatus({ centralAttemptAt: new Date().toISOString() });
 
     let response;
+    let verifyAcknowledgement: string | undefined;
+    if (reportVerifyAcknowledgement) {
+      try {
+        const completed = this.verification.load();
+        if (completed && !completed.confirmed) verifyAcknowledgement = completed.requestId;
+      } catch {
+        log.warn("Local Verify acknowledgement is unavailable; request remains pending");
+      }
+    }
     try {
       response = await this.client.heartbeat({
       agentVersion: AGENT_VERSION,
@@ -1779,6 +1509,7 @@ export class SyncRunner {
         ? { historicalBackfillReport: persistedBackfill.coverageReport }
         : {}),
       ...(syncRanAt ? { syncRanAt } : {}),
+      ...(verifyAcknowledgement ? { verifyAcknowledgedRequestId: verifyAcknowledgement } : {}),
       network: await resolveNetworkIdentity(this.credential.centralApiUrl),
       // Which build this is and what it can do. Three different v1.1.7 builds
       // all reported "1.1.7", one of which destroyed Thai text, and the centre
@@ -1809,6 +1540,13 @@ export class SyncRunner {
       throw error;
     }
 
+    if (verifyAcknowledgement) {
+      try {
+        this.verification.settle(verifyAcknowledgement, response.config.verifyRequestId);
+      } catch {
+        log.warn("Local Verify acknowledgement could not be confirmed; it will be replayed");
+      }
+    }
     log.debug("heartbeat acknowledged", { config: response.config });
     const reportedCoverage = persistedBackfill?.coverageReport;
     if (reportedCoverage && response.config.historicalBackfillReportAccepted) {

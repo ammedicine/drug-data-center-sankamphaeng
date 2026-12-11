@@ -57,6 +57,7 @@ export interface AuthenticatedAgent {
   syncRequestedFrom: string | null;
   syncRequestedTo: string | null;
   verifyRequested: boolean;
+  verifyRequestedAt?: Date | null;
   /**
    * The centre's instruction, carried back on every authenticated round.
    *
@@ -84,6 +85,10 @@ export const SYNC_REQUEST_TTL_MS = 2 * 60 * 60 * 1000;
 function isLive(requestedAt: Date | null | undefined): boolean {
   if (!requestedAt) return false;
   return Date.now() - requestedAt.getTime() <= SYNC_REQUEST_TTL_MS;
+}
+
+export function legacyVerifyRequested(requestedAt: Date | null, lastSyncAt: Date | null): boolean {
+  return Boolean(requestedAt && isLive(requestedAt) && (!lastSyncAt || requestedAt > lastSyncAt));
 }
 
 function maxSkewSeconds(): number {
@@ -230,10 +235,8 @@ export async function authenticateAgent(
           !row.lastSyncAt ||
           row.syncRequestedAt!.getTime() > row.lastSyncAt.getTime()),
     ),
-    verifyRequested: Boolean(
-      isLive(row.verifyRequestedAt) &&
-        (!row.lastSyncAt || row.verifyRequestedAt!.getTime() > row.lastSyncAt.getTime()),
-    ),
+    verifyRequested: legacyVerifyRequested(row.verifyRequestedAt, row.lastSyncAt),
+    verifyRequestedAt: row.verifyRequestedAt,
   };
 }
 

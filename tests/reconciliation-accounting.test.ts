@@ -19,7 +19,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "no
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import mysql from "mysql2/promise";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { OfflineQueue } from "../agent/src/queue/queue";
 import { NormalSyncRecoveryStore } from "../agent/src/recovery";
 
@@ -38,6 +38,7 @@ let workDir: string;
 let server: Server;
 let baseUrl = "";
 let acknowledgeSupersession = false;
+let remoteVerifyRequestId: string | null | undefined;
 
 /** What the mock centre was asked to do, in order. */
 const calls = {
@@ -45,7 +46,9 @@ const calls = {
   completes: [] as Array<{ batchRef: string; status: string; lastVisitDate: string | null }>,
   uploads: 0,
   auditMonths: [] as Array<{ month: string; rows: number }>,
+  auditRequests: 0,
   uploadedDates: [] as string[],
+  verifyAcknowledgements: [] as Array<string | undefined>,
 };
 
 async function buildSource() {
@@ -146,6 +149,7 @@ beforeAll(async () => {
       let payload: Record<string, unknown> = { ok: true };
 
       if (path.endsWith("/heartbeat")) {
+        calls.verifyAcknowledgements.push(parsed.verifyAcknowledgedRequestId);
         payload = {
           ok: true,
           config: {
@@ -153,6 +157,8 @@ beforeAll(async () => {
             expectedPcucode: PCUCODE, syncIntervalMinutes: 60, reprocessDays: 7,
             lastSyncedVisitDate: null, uploadChunkSize: 500,
             disabled: false, syncRequested: false, verifyRequested: false,
+            ...(remoteVerifyRequestId !== undefined ? { verifyRequestId: remoteVerifyRequestId,
+              verifyRequested: remoteVerifyRequestId !== null } : {}),
           },
         };
       } else if (path.endsWith("/sync/start")) {
@@ -176,6 +182,7 @@ beforeAll(async () => {
         for (const r of records) if (r.usageDate) calls.uploadedDates.push(r.usageDate);
         payload = { accepted: records.length, rejected: 0, rejects: [] };
       } else if (path.endsWith("/sync/audit")) {
+        calls.auditRequests += 1;
         payload = { months: calls.auditMonths, total: calls.auditMonths.reduce((a, m) => a + m.rows, 0) };
       }
       res.writeHead(200, { "content-type": "application/json" });
@@ -215,6 +222,7 @@ function reset(watermark: string | null) {
   calls.completes.length = 0;
   calls.uploads = 0;
   calls.uploadedDates.length = 0;
+  calls.auditRequests = 0;
   writeFileSync(
     resolve(workDir, "state.json"),
     JSON.stringify({ lastSyncedVisitDate: watermark, lastSyncAt: null, batchSequence: 0 }),
@@ -269,7 +277,21 @@ describe("the rule for what the centre can store", () => {
     const { SchemaInspector } = await import("../agent/src/jhcis/schema-inspector");
     const { UsageExtractor } = await import("../agent/src/jhcis/extractor");
     const db = new JhcisConnection();
-    const { mapping } = await new SchemaInspector(db).inspect();
+    const inspector = new SchemaInspector(db);
+    const { report, mapping } = await inspector.inspect();
+    expect(report.dataQuality?.visitDrugRows).toBeGreaterThan(0);
+    const query = vi.spyOn(db, "query");
+    try {
+      const lean = await inspector.inspect({ includeDataQuality: false });
+      expect(lean.mapping).toEqual(mapping);
+      expect(lean.report.pcucode).toBe(report.pcucode);
+      expect(lean.report.dataQuality).toBeUndefined();
+      const statements = query.mock.calls.map(([statement]) => statement);
+      expect(statements.filter((statement) => statement.includes("information_schema.COLUMNS"))).toHaveLength(1);
+      expect(statements.some((statement) => statement.includes("SUM(CASE WHEN v.visitno IS NULL"))).toBe(false);
+    } finally {
+      query.mockRestore();
+    }
     const tally = await new UsageExtractor(db, mapping!).monthlyTally(PCUCODE, "2024-01-01", "2024-12-31");
     await db.close();
 
@@ -281,7 +303,7 @@ describe("the rule for what the centre can store", () => {
 });
 
 describe("a month whose only difference is a row the centre must refuse", () => {
-  it("CASE 2/11: matches, uploads nothing, and does not loop", async () => {
+  it("does not skip extraction based on matching monthly counts", async () => {
     if (!available) return;
     // Exactly production: the centre holds the one storable February row.
     calls.auditMonths = [{ month: "2024-02", rows: 1 }, { month: "2024-03", rows: 1 }];
@@ -289,10 +311,10 @@ describe("a month whose only difference is a row the centre must refuse", () => 
 
     const result = await (await runner()).run({ mode: "INCREMENTAL", from: null, to: "2024-03-31" });
 
-    // Nothing was read or sent: the month is accounted for.
-    expect(calls.uploads).toBe(0);
+    expect(calls.uploads).toBe(1);
     expect(result.recordsRead).toBe(0);
-    expect(result.recordsSent).toBe(0);
+    expect(result.recordsSent).toBe(1);
+    expect(calls.auditRequests).toBe(0);
   }, 120_000);
 
   it("CASE 6/7: a fully verified range advances progress to the range end", async () => {
@@ -321,13 +343,54 @@ describe("a month whose only difference is a row the centre must refuse", () => 
 
     const result = await (await runner()).run({ mode: "INCREMENTAL", from: null, to: "2024-03-31" });
 
-    // March was read and sent; February was left alone.
-    expect(result.recordsRead).toBeGreaterThan(0);
+    // The requested rolling window was read.
+    expect(result.recordsSent).toBeGreaterThan(0);
     expect(calls.uploads).toBeGreaterThan(0);
-    expect(calls.starts.at(-1)?.from.startsWith("2024-03")).toBe(true);
+    expect(calls.starts.at(-1)?.from).toBe("2024-02-22");
   }, 120_000);
 
-  it("CASE 9/10: an empty central watermark verifies without re-uploading history", async () => {
+  it("does not scan historical bounds, estimate rows or audit a routine window", async () => {
+    expect(available).toBe(true);
+    const instance = await runner();
+    const { UsageExtractor } = await import("../agent/src/jhcis/extractor");
+    const minimum = vi.spyOn(UsageExtractor.prototype, "minUsageDate").mockRejectedValue(new Error("unexpected MIN"));
+    const maximum = vi.spyOn(UsageExtractor.prototype, "maxUsageDate").mockRejectedValue(new Error("unexpected MAX"));
+    const count = vi.spyOn(UsageExtractor.prototype, "countUsage").mockRejectedValue(new Error("unexpected estimate"));
+    const today = new Date().toISOString().slice(0, 10);
+    reset(today);
+    try {
+      const result = await instance.run({ mode: "INCREMENTAL" });
+      expect(result).toMatchObject({ rangeTo: today, recordsRead: 0, recordsSent: 0 });
+      expect(calls.auditRequests).toBe(0);
+      expect(calls.completes.at(-1)).toMatchObject({ status: "COMPLETED", lastVisitDate: today });
+    } finally {
+      minimum.mockRestore();
+      maximum.mockRestore();
+      count.mockRestore();
+    }
+  });
+
+  it("reports a Central-only month without repairing it or acknowledging Verify", async () => {
+    expect(available).toBe(true);
+    const instance = await runner();
+    const { UsageExtractor } = await import("../agent/src/jhcis/extractor");
+    const tally = vi.spyOn(UsageExtractor.prototype, "monthlyTally").mockResolvedValue([]);
+    reset("2024-03-31");
+    calls.auditMonths = [{ month: "2024-03", rows: 2 }];
+    try {
+      const result = await instance.verify({ from: "2024-03-01", to: "2024-03-31" });
+      const surplus = [{ month: "2024-03", jhcis: 0, central: 2 }];
+      expect(result).toMatchObject({ checked: 1, mismatched: surplus, unresolved: surplus, repaired: 0 });
+      expect(await instance.verifyRequested("2026-12-11T00:00:00.000Z")).toBe(false);
+      expect(calls.starts).toHaveLength(0);
+      expect(calls.uploads).toBe(0);
+      expect(calls.auditRequests).toBe(2);
+    } finally {
+      tally.mockRestore();
+    }
+  });
+
+  it("CASE 9/10: an empty central watermark verifies the configured collection range", async () => {
     if (!available) return;
     // A newly enrolled agent for a สถานบริการ whose data is already complete -
     // the case that sent production back to 2024 and kept it there.
@@ -338,18 +401,13 @@ describe("a month whose only difference is a row the centre must refuse", () => 
       mode: "INCREMENTAL", from: "2024-01-01", to: "2024-03-31",
     });
 
-    expect(calls.uploads).toBe(0);
-    expect(result.recordsSent).toBe(0);
+    expect(calls.uploads).toBe(1);
+    expect(result.recordsSent).toBe(3);
     expect(state().lastSyncedVisitDate).toBe("2024-03-31");
   }, 120_000);
 
-  it("stops opening an empty batch once progress is already at the range end", async () => {
+  it("rechecks the bounded rolling window without moving progress backward", async () => {
     if (!available) return;
-    // The empty verified batch exists to move the watermark. When the
-    // watermark is already there it moves nothing, and opening one every
-    // scheduled run turns the audit history into noise: the canary ran hourly
-    // and reached 115 empty batches out of 136, 107 of them in a single day.
-    // A bounded one-per-advance is the point; one-per-cycle for ever is not.
     calls.auditMonths = [{ month: "2024-02", rows: 1 }, { month: "2024-03", rows: 1 }];
     reset("2024-02-29");
 
@@ -358,16 +416,14 @@ describe("a month whose only difference is a row the centre must refuse", () => 
     const afterFirst = calls.starts.length;
     expect(state().lastSyncedVisitDate).toBe("2024-03-31");
 
-    // Same range again, nothing new at the source: the first run recorded the
-    // advance, so the second has nothing to record.
     await (await runner()).run({ mode: "INCREMENTAL", from: null, to: "2024-03-31" });
-    expect(calls.starts.length).toBe(afterFirst);
-    // And progress is untouched, not rolled back by the skip.
+    expect(calls.starts.length).toBe(afterFirst + 1);
+    expect(calls.starts.at(-1)?.from).toBe("2024-03-24");
     expect(state().lastSyncedVisitDate).toBe("2024-03-31");
 
     // A day with something new still gets its one batch.
     await (await runner()).run({ mode: "INCREMENTAL", from: null, to: "2024-04-30" });
-    expect(calls.starts.length).toBe(afterFirst + 1);
+    expect(calls.starts.length).toBe(afterFirst + 2);
     expect(state().lastSyncedVisitDate).toBe("2024-04-30");
   }, 180_000);
 });
@@ -518,5 +574,205 @@ it("replaces a wider stale batch with an exact narrow request and keeps parked r
 describe("ELIGIBLE_SOURCE_ROW_SQL", () => {
   it("is the negation of the ineligible rule", () => {
     expect(ELIGIBLE_SOURCE_ROW_SQL).toBe(`NOT ${INELIGIBLE_SOURCE_ROW_SQL}`);
+  });
+});
+
+it("acknowledges only completed Central Verify and replays its acknowledgement after restart", async () => {
+  expect(available).toBe(true);
+  const instance = await runner();
+  const token = "2026-12-11T10:00:00.000Z";
+  const next = "2026-12-11T10:03:00.000Z";
+  calls.verifyAcknowledgements.length = 0;
+  const verification = vi.spyOn(instance, "verify");
+  const result = { checked: 1, mismatched: [], unresolved: [], repaired: 0, skipped: null };
+  try {
+    verification.mockResolvedValueOnce({ ...result, checked: 0, skipped: "PAUSED" })
+      .mockResolvedValueOnce({ ...result, unresolved: [{ month: "2024-03", central: 0, jhcis: 1 }] })
+      .mockRejectedValueOnce(new Error("fixture interruption"))
+      .mockResolvedValueOnce(result);
+    expect(await instance.verifyRequested(token)).toBe(false);
+    expect(await instance.verifyRequested(token)).toBe(false);
+    await expect(instance.verifyRequested(token)).rejects.toThrow("fixture interruption");
+    await instance.heartbeat("ONLINE", undefined, undefined, true);
+    expect(calls.verifyAcknowledgements).toEqual([undefined]);
+    expect(await instance.verifyRequested(token)).toBe(true);
+    await instance.heartbeat("ONLINE"); // Tray/sync heartbeat does not report the worker's Verify acknowledgement.
+    expect(calls.verifyAcknowledgements.at(-1)).toBeUndefined();
+    // No ack from a pre-extension server. The same persisted result survives a restart.
+    const restarted = await runner();
+    const replay = vi.spyOn(restarted, "verify");
+    try {
+      await restarted.heartbeat("ONLINE", undefined, undefined, true);
+      expect(calls.verifyAcknowledgements.at(-1)).toBe(token);
+      remoteVerifyRequestId = token;
+      await restarted.heartbeat("ONLINE", undefined, undefined, true);
+      expect(await restarted.verifyRequested(token)).toBe(true);
+      expect(replay).not.toHaveBeenCalled();
+      remoteVerifyRequestId = next;
+      const response = await restarted.heartbeat("ONLINE", undefined, undefined, true);
+      expect(response.verifyRequestId).toBe(next);
+      expect(calls.verifyAcknowledgements.at(-1)).toBe(token);
+      await restarted.heartbeat("ONLINE", undefined, undefined, true);
+      expect(calls.verifyAcknowledgements.at(-1)).toBeUndefined();
+      expect(await restarted.verifyRequested(token)).toBe(true);
+      expect(replay).not.toHaveBeenCalled();
+    } finally {
+      replay.mockRestore();
+    }
+  } finally {
+    verification.mockRestore();
+    remoteVerifyRequestId = undefined;
+  }
+}, 45_000);
+describe("normal extraction and restart using synthetic source pages", () => {
+  const window = { mode: "MANUAL_RANGE" as const, from: "2024-03-01", to: "2024-03-31" };
+  const row = (visitNo: number, quantity = 1) => ({
+    visitNo, quantity, drugCode: "D001", drugName: "Fixture", drugType: "01", unit: null,
+    unitCode: null, clinic: null, usageDate: "2024-03-10",
+  });
+  it.each([
+    ["insert", [row(1), row(2)], [row(1), row(2), row(3)]],
+    ["delete", [row(1), row(2)], [row(1)]],
+    ["update", [row(1), row(2)], [row(1, 4), row(2)]],
+    ["empty", [row(1)], []],
+  ])("reconciles the streamed rows after a synthetic %s between count and stream",
+    async (_change, initial, next) => {
+      expect(available).toBe(true);
+      const instance = await runner();
+      const { UsageExtractor } = await import("../agent/src/jhcis/extractor");
+      let rows = initial;
+      const count = vi.spyOn(UsageExtractor.prototype, "countUsage").mockImplementation(async () => {
+        const estimate = rows.length;
+        rows = next;
+        return estimate;
+      });
+      const stream = vi.spyOn(UsageExtractor.prototype, "streamUsage").mockImplementation(async function* () {
+        if (rows.length) yield rows;
+      });
+      reset("2024-02-20");
+      try {
+        const result = await instance.run(window);
+        expect(result).toMatchObject({ recordsRead: initial.length, recordsSent: next.length,
+          reconciliation: { expected: next.length, gap: 0 } });
+        expect(calls.completes.at(-1)?.status).toBe("COMPLETED");
+      } finally {
+        count.mockRestore();
+        stream.mockRestore();
+      }
+    });
+
+  it("does not infer EOF after extraction interruption or pause before the final page", async () => {
+    expect(available).toBe(true);
+    const first = await runner();
+    const { UsageExtractor } = await import("../agent/src/jhcis/extractor");
+    const store = new NormalSyncRecoveryStore(workDir);
+    reset("2024-02-20");
+    const stream = vi.spyOn(UsageExtractor.prototype, "streamUsage").mockImplementationOnce(async function* () {
+      yield [row(1)];
+      throw new Error("Synthetic interrupted stream");
+    }).mockImplementationOnce(async function* () {
+      yield [row(1)];
+      writeFileSync(resolve(workDir, "state.json"), JSON.stringify({ ...state(), syncControlState: "PAUSED" }));
+      yield [row(2)];
+    });
+    try {
+      await expect(first.run(window)).rejects.toThrow("Synthetic interrupted stream");
+      expect(store.load()?.extraction).toBeUndefined();
+      expect(calls.completes).toHaveLength(0);
+      const batchRef = store.load()?.batchRef;
+      await (await runner()).run(window);
+      expect(store.load()?.extraction).toBeUndefined();
+      expect(calls.completes).toHaveLength(0);
+      writeFileSync(resolve(workDir, "state.json"), JSON.stringify({ ...state(), syncControlState: "RUNNING" }));
+      expect(await (await runner()).run(window)).toMatchObject({ batchRef, recordsSent: 1 });
+      expect(calls.completes).toHaveLength(1);
+    } finally {
+      stream.mockRestore();
+    }
+  });
+
+  it("resumes from durable chunks after pause in upload and after completion-response loss", async () => {
+    expect(available).toBe(true);
+    const first = await runner();
+    const { CentralApiError, CentralClient } = await import("../agent/src/central/client");
+    const { UsageExtractor } = await import("../agent/src/jhcis/extractor");
+    const { JhcisConnection } = await import("../agent/src/jhcis/connection");
+    const store = new NormalSyncRecoveryStore(workDir);
+    const originalUpload = CentralClient.prototype.upload;
+    const originalComplete = CentralClient.prototype.completeSync;
+    reset("2024-02-20");
+    const upload = vi.spyOn(CentralClient.prototype, "upload").mockImplementation(async function (this: InstanceType<typeof CentralClient>, body) {
+      const result = await originalUpload.call(this, body);
+      if (body.records.length) {
+        writeFileSync(resolve(workDir, "state.json"), JSON.stringify({ ...state(), syncControlState: "PAUSED" }));
+      }
+      return result;
+    });
+    const stream = vi.spyOn(UsageExtractor.prototype, "streamUsage");
+    try {
+      await first.run(window);
+      expect(calls.uploads).toBe(1);
+      expect(store.load()?.extraction).toMatchObject({ rows: 1, finalSequence: 1 });
+      expect(calls.completes).toHaveLength(0);
+      expect(state().lastSyncedVisitDate).toBe("2024-02-20");
+      upload.mockRestore();
+      writeFileSync(resolve(workDir, "state.json"), JSON.stringify({ ...state(), syncControlState: "RUNNING" }));
+      const complete = vi.spyOn(CentralClient.prototype, "completeSync").mockImplementationOnce(async function (this: InstanceType<typeof CentralClient>, body) {
+        await originalComplete.call(this, body);
+        throw new CentralApiError(409, "FIXTURE_RESPONSE_LOST", "Simulated lost completion response");
+      });
+      try {
+        await expect((await runner()).run(window)).rejects.toThrow("Simulated lost completion response");
+        expect(store.load()?.phase).toBe("COMPLETING");
+        expect(state().lastSyncedVisitDate).toBe("2024-02-20");
+      } finally {
+        complete.mockRestore();
+      }
+      const sourceUnavailable = vi.spyOn(JhcisConnection.prototype, "assertSafeCharset")
+        .mockRejectedValue(new Error("Source unavailable during completion replay"));
+      try {
+        await (await runner()).run(window);
+        expect(sourceUnavailable).not.toHaveBeenCalled();
+      } finally {
+        sourceUnavailable.mockRestore();
+      }
+      expect(stream).toHaveBeenCalledTimes(1);
+      expect(calls.uploads).toBe(1);
+      expect(calls.completes).toHaveLength(2);
+      expect(calls.completes[1]).toEqual(calls.completes[0]);
+      expect(state().lastSyncedVisitDate).toBe("2024-03-31");
+      expect(store.load()).toBeNull();
+    } finally {
+      upload.mockRestore();
+      stream.mockRestore();
+    }
+  });
+
+  it("re-reads after losing EOF evidence even if the final upload reached Central", async () => {
+    expect(available).toBe(true);
+    const instance = await runner();
+    const { UsageExtractor } = await import("../agent/src/jhcis/extractor");
+    const store = new NormalSyncRecoveryStore(workDir);
+    const originalSave = NormalSyncRecoveryStore.prototype.save;
+    const stream = vi.spyOn(UsageExtractor.prototype, "streamUsage");
+    const save = vi.spyOn(NormalSyncRecoveryStore.prototype, "save").mockImplementation(function (this: NormalSyncRecoveryStore, value) {
+      if (value.extraction) throw new Error("Synthetic crash before publishing extraction evidence");
+      originalSave.call(this, value);
+    });
+    reset("2024-02-20");
+    try {
+      await expect(instance.run(window)).rejects.toThrow("Synthetic crash before publishing extraction evidence");
+      expect(calls.uploads).toBe(1);
+      expect(store.load()?.extraction).toBeUndefined();
+      expect(calls.completes).toHaveLength(0);
+      save.mockRestore();
+      await (await runner()).run(window);
+      expect(stream).toHaveBeenCalledTimes(2);
+      expect(calls.uploads).toBe(1);
+      expect(calls.completes).toHaveLength(1);
+    } finally {
+      save.mockRestore();
+      stream.mockRestore();
+    }
   });
 });

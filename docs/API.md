@@ -70,6 +70,20 @@ Agent v1.1.19 ใช้ tuple นี้เป็น authorization แบบ exac
 published-release discovery/verification metadata และไม่อนุญาตให้ scheduled check ติดตั้งเอง
 Agent รุ่นเก่าจะ ignore field `agentId` เพิ่มเติม จึงยังรับ response แบบ backward-compatible
 
+**Verify acknowledgement (v1.1.22 candidate).** When the authenticated Agent
+advertises `capabilities.verifyRequestAck`, `config.verifyRequestId` identifies
+the queued Verify for that Agent. The worker returns the same value in optional
+`verifyAcknowledgedRequestId` on its next normal heartbeat after a successful
+Verify. The Agent persists the result across restart and response loss. Central
+clears `agents.verify_requested_at` only if the acknowledged identity still
+matches. `syncRanAt` continues to report ordinary sync and does not acknowledge
+Verify for this capability. Concurrent Verify clicks coalesce while the request
+is pending. The identifier is a UTC second-precision timestamp in ISO format
+with `.000Z`. An older Agent still receives its original `verifyRequested`
+boolean and TTL semantics. This extension adds neither an endpoint nor a migration.
+Central uses the existing Agent heartbeat write for the comparison and clear,
+with a single bounded read for replies to heartbeats carrying an acknowledgement.
+
 ### GET /api/agent/config
 
 ตอบ `AgentConfigResponse`: facility, `expectedPcucode`, `syncIntervalMinutes`,
@@ -125,6 +139,15 @@ Agent รุ่นเก่าที่ไม่ส่งทั้งสอง f
 `{ "ok": true, "replayed": true }` โดยไม่เพิ่ม `syncCount`, ไม่เขียน audit และไม่เลื่อน watermark ซ้ำ
 ถ้า identity หรือ payload ต่างกันตอบ `409 SYNC_COMPLETION_CONFLICT` และไม่แก้สถานะใด ๆ Agent รุ่น
 v1.1.16 ยังใช้ first-completion response `{ "ok": true }` แบบเดิมได้และไม่ต้องรู้จัก field `replayed`
+
+For the v1.1.22 candidate, the request fields are unchanged. `recordsRead` matches
+the estimate on `sync/start`. `recordsSent` is the actual receipt-backed count and
+may be lower or higher than `recordsRead`. On new ordinary completions for Agent
+v1.1.22 or later, Central validates batch-scoped receipts and fact ownership in the
+existing facility transaction before advancing the watermark. Coverage conflicts
+return the existing `409 SYNC_COMPLETION_CONFLICT`. Exact completion replays and
+v1.1.21 first completions retain their previous response contract. Deploy the
+matching Central before upgrading the canary. No database migration is required.
 
 ### Purge / explicit normal sync (Phase 1, released in v1.1.21)
 

@@ -80,9 +80,9 @@ function record(usageDate: string, drugCode: string): DrugUsageRecord {
   };
 }
 
-describe("Agent v1.1.19 managed sync floor", () => {
+describe("managed sync floor introduced in Agent v1.1.19", () => {
   it("advertises remote policy support without removing the existing capability", () => {
-    expect(AGENT_VERSION).toBe("1.1.19");
+    expect(AGENT_VERSION).toBe("1.1.22");
     expect(AGENT_CAPABILITIES.syncStartDate).toBe(true);
     expect(AGENT_CAPABILITIES.remoteSyncStartDate).toBe(true);
   });

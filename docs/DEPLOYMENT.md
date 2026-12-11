@@ -196,3 +196,106 @@ Rollback ห้ามลด revision, ลบข้อมูล หรือแ�
   watermark, recovery manifest และ queue/failed/quarantine ต้องไม่เปลี่ยน ห้ามอาศัย GitHub latest เพื่อ rollout
 - ก่อน handoff ต้องผ่าน manifest trust-chain, component integrity, environment/readiness และ exclusive lock;
   v1.1.20 คงกติกานี้ทั้งหมดและแก้เฉพาะ PAUSED GUI startup/control-card crash
+
+#### v1.1.22 Phase 1.1 rollout-slot reliability (local candidate)
+
+The old MySQL promotion statement counted active commands from the same table
+it updated. InnoDB captured two concurrent promotions holding shared locks on
+the status index and each waiting for insert-intention locks on that index.
+The clean baseline could also pass, depending on transaction timing. Central now
+locks one lazily created `system_settings` row before reserving a slot. The
+transaction uses a bounded, nonlocking `READ COMMITTED` read of active commands
+and a conditional update of the exact `REQUESTED` row. Slot limits, expiry,
+scoping, and the signed update payload remain the same. The singleton setting is
+the only added database record. Idle and already-delivered heartbeats do not
+enter the reservation transaction. No new polling, retry loop, or migration.
+The remote-update MySQL suite passed 17/17 in three consecutive isolated runs
+and in the wider local suite, including the concurrent first-use gate case.
+
+Before a controlled rollout, confirm that the target TiDB uses pessimistic
+transactions and supports `READ COMMITTED`, then exercise concurrent requests
+in a disposable target before enabling the rollout. Keep the v1.1.21 compatibility
+path and deploy Central before the v1.1.22 canary.
+
+#### v1.1.22 Phase 2 build and controlled UAT (local, NO-GO)
+
+- **Clinical-load gate blocked.** See the [synthetic JHCIS comparison](SYNC.md#v1122-phase-2-clinical-load-gate-local-blocked).
+  For-dev is still on v1.1.21. Its installed configuration addresses non-loopback
+  Central and JHCIS endpoints, and the Windows shell was unelevated. The installer
+  was not launched against that installation. Enrollment, settings, credentials,
+  sync/recovery files, firewall and scheduled tasks were left in place.
+- **Isolated TiDB gate passed.** TiDB v8.5.8 with PD and TiKV ran on WSL loopback
+  in pessimistic mode. Eight simultaneous requests peaked at two slots and used
+  one gate row. The `READ COMMITTED` check observed a waiting reservation while
+  the gate lock was held. Release, cancellation, expiry and duplicate delivery
+  passed for v1.1.21 and v1.1.22 fixtures. The disposable schema was dropped
+  and fixture listeners stopped. No migration runner or production DB was used
+  for this gate.
+- **Local installer integrity passed.** Inno Setup 6.7.3 compiled
+  `SDCAgent-Setup-1.1.22.exe` (41,568,320 bytes). The setup and GUI embed v1.1.22.
+  The Agent reports `233eee7-dirty` from the uncommitted source snapshot.
+  The four payload files unpacked from the installer matched the manifest and
+  separate assets by size and SHA-256. The installer was only unpacked and tested
+  offline. A publishable build must come from the eventual approved clean commit.
+  No existing release was modified.
+- Installer SHA-256 `03a06180d8190f9c7c6b2b2e0853c77d75c366c86b765d948ee312f4bb7ca884`.
+  Manifest SHA-256 `7ab51bd6c906768de2bd706bc8f6c4b7332085a1006ce82a4479caa1db80ba02`.
+- The local suites passed 741/741 and the focused sync, Verify and updater suites
+  passed 89/89. Lint, Web and Agent typecheck, production Web build and
+  `git diff --check` passed. The live-JHCIS pipeline suite was excluded.
+  Actual For-dev upgrade, worker/tray startup, task preservation and interrupted
+  installer recovery remain unverified on the installed machine.
+
+#### v1.1.22 Phase 2.1 local optimization (Phase 2.2 NO-GO)
+
+The [Phase 2.1 comparison](SYNC.md#v1122-phase-21-scheduled-read-optimization-local)
+measured 81 reads in the optimized fresh scheduled window. Unchanged windows
+still materially increased source load relative to v1.1.21. The two-slot
+check passed again on isolated TiDB. The previous Phase 2 installer represents
+the earlier source snapshot. No installer was built or installed in Phase 2.1.
+
+#### v1.1.22 Phase 2.1.1 local policy (Phase 2.2 NO-GO)
+
+The owner approved eventual consistency for reporting. The
+[policy and fixture comparison](SYNC.md#v1122-phase-211-reporting-consistency-policy-local)
+record the bounded scheduled window, batch completion checks, explicit Verify,
+and clinical-load hold. Phase 2.1.1 did not build or install a release artifact.
+
+#### v1.1.22 Phase 2.2 controlled For-dev upgrade (Phase 3 NO-GO)
+
+- One owner-approved UAC prompt opened the session used for the entire
+  upgrade and restoration. For-dev 05957 upgraded from v1.1.21 to v1.1.22
+  after Agent-specific outbound isolation was enforced. Setup SHA-256
+  `f3e194583cd4769626dc370e05f0bde7fb0e34a150b5852d4f0b03c6df3f0eaf`
+  (41,567,486 bytes). The manifest and four extracted components matched
+  their separate assets and the installed files.
+- The owner data directory was moved out of the installed Agent's view for
+  the upgrade and UAT, then restored to its original path. Enrollment,
+  credentials, settings, source configuration, watermark, queue, receipts
+  and recovery manifests were byte-identical. The installer launched the
+  tray and registered both tasks. The installed worker passed heartbeat,
+  restart and exact Verify acknowledgement replay with an isolated Local
+  Central and synthetic database. No live JHCIS was required for this run.
+- The firewall baseline was restored. For-dev is stopped and its two Agent
+  scheduled tasks are registered but disabled pending owner review. No
+  Production Central connection was made. See the
+  [realistic workload evidence](SYNC.md#v1122-phase-22-realistic-workload-check-local)
+  before approving a production rollout.
+
+#### v1.1.22 Phase 3 scope
+
+The owner accepted the measured MyISAM contention for the For-dev 05957
+canary on DESKTOP-BVH8F8L only. The earlier hold and benchmark evidence
+remain part of the rollout record. Register the release against the same
+clean commit deployed to Central. Keep v1.1.21 marked Latest during the
+canary so legacy latest-release clients continue to see the existing
+version. Install or run v1.1.22 on For-dev only and confirm the exact
+build, heartbeat, ordinary receipt-backed completion, watermark,
+request-specific Verify acknowledgement and queue state before owner review.
+
+The Phase 3 read-only preflight found that For-dev still held a local watermark
+of 2026-12-10, but Central had no watermark for this enrollment. The Agent
+would adopt the null value at heartbeat. A subsequent scheduled catch-up
+would then use the initial collection range, which is outside the accepted
+ordinary canary window. Keep For-dev stopped until a bounded starting range
+can be established through the supported workflow and approved by the owner.

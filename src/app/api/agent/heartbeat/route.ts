@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import {
@@ -22,6 +22,7 @@ import {
 } from "@/lib/services/global-sync-policy";
 import { parseBuildId, parseCapabilities } from "@/lib/shared/agent-build";
 import { globalSyncBackfillService } from "@/lib/services/global-sync-backfill";
+import { verifyHeartbeatConfig, verifyHeartbeatUpdate } from "@/lib/services/verify-requests";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -42,6 +43,8 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
   // screen, and a field the agent controls should never be able to carry
   // markup or anything longer than a commit hash.
   const buildId = parseBuildId(body.buildId);
+  const capabilities = parseCapabilities(body.capabilities);
+  const verifyAcknowledgement = capabilities.verifyRequestAck ? body.verifyAcknowledgedRequestId : undefined;
   await db
     .update(agents)
     .set({
@@ -49,7 +52,7 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
       version: body.agentVersion,
       hostname: body.hostname,
       installationId: body.installationId,
-      lastHeartbeatAt: now,
+      ...verifyHeartbeatUpdate(now, verifyAcknowledgement),
       jhcisPcucode: body.pcucode ?? agent.expectedPcucode,
       mysqlVersion: body.mysqlVersion ?? null,
       jhcisVersion: body.jhcisVersion ?? null,
@@ -114,7 +117,7 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
       // sent them. An older agent must not blank out what a newer one
       // reported before an unlucky downgrade, and "absent" is not "false".
       ...(buildId ? { buildId } : {}),
-      ...(body.capabilities ? { capabilities: parseCapabilities(body.capabilities) } : {}),
+      ...(body.capabilities ? { capabilities } : {}),
       ...(body.syncStartDate ? { syncStartDate: body.syncStartDate } : {}),
 
       // The acknowledgement. This is reporting only - it never decides
@@ -156,7 +159,7 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
   // commands, nothing at all for one that cannot, and writes only when a
   // state actually changes.
   let updateCommand = null;
-  if (parseCapabilities(body.capabilities ?? null).remoteUpdate) {
+  if (capabilities.remoteUpdate) {
     const open = await openCommandsFor(agent.agentId);
     const stillOpen = await applyAgentUpdateReport({
       agentId: agent.agentId,
@@ -169,6 +172,15 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
       capabilities: body.capabilities ?? null,
       open: stillOpen,
     });
+  }
+
+  // The signed acknowledgement may have raced another request. Return the
+  // actual remaining request only on the acknowledgement path.
+  let verifyPending = agent.verifyRequestedAt;
+  if (verifyAcknowledgement) {
+    const [current] = await db.select({ pending: agents.verifyRequestedAt }).from(agents)
+      .where(and(eq(agents.id, agent.agentId), eq(agents.facilityId, agent.facilityId))).limit(1);
+    verifyPending = current?.pending;
   }
 
   return NextResponse.json({
@@ -188,7 +200,8 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
       syncRequestedFrom: agent.syncRequestedFrom,
       syncRequestedTo: agent.syncRequestedTo,
       manualSyncBatchRef: agent.manualSyncBatchRef,
-      verifyRequested: agent.verifyRequested,
+      ...verifyHeartbeatConfig({ supported: capabilities.verifyRequestAck === true,
+        legacyRequested: agent.verifyRequested, pending: verifyPending, now, acknowledged: verifyAcknowledgement }),
       // The instruction, on the channel the agent already calls on. Nothing
       // reaches into the clinic's LAN; the agent asks, and this is the answer.
       syncControlState: agent.syncControlState,

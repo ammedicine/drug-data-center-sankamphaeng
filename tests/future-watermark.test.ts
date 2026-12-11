@@ -18,12 +18,14 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 let home: string;
 let counter = 0;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-09-10T12:00:00Z"));
   home = mkdtempSync(resolve(tmpdir(), "sdc-future-"));
   process.env.AGENT_DATA_DIR = home;
   writeFileSync(
@@ -34,6 +36,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   rmSync(home, { recursive: true, force: true });
   delete process.env.AGENT_DATA_DIR;
 });
@@ -64,6 +67,16 @@ function persistWatermark(value: string | null) {
 const bounds = async () => ({ min: "2006-10-31", max: "2026-09-10" });
 
 describe("what a future watermark does to the next scheduled run", () => {
+  it("keeps the reprocess window without querying the source minimum when a watermark exists", async () => {
+    persistWatermark("2026-09-09");
+    const { resolveRange } = await syncModule();
+    const requested = vi.fn().mockResolvedValue({ min: null, max: "2026-09-10" });
+    await expect(resolveRange("INCREMENTAL", credential, requested, {})).resolves.toEqual({
+      from: "2026-09-02", to: "2026-09-10",
+    });
+    expect(requested).toHaveBeenCalledTimes(1);
+    expect(requested).toHaveBeenCalledWith({ min: false, max: true });
+  });
   it("no longer inverts the range, because the watermark is repaired first", async () => {
     // What this used to do, measured before the fix and kept here because it
     // is the whole reason the fix exists:

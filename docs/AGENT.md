@@ -97,6 +97,7 @@ data/state.json            watermark + ลำดับ batch
 data/queue/pending|failed  คิวออฟไลน์
 data/queue/receipts        หลักฐาน chunk ที่ Central รับแล้วระหว่าง batch recovery
 data/queue/normal-sync-recovery.json  normal batch identity/phase ที่ยังไม่ปิด
+data/verify-acknowledgement.json  ผล Verify จาก Central ล่าสุดสำหรับ retry หลัง restart (v1.1.22 candidate)
 data/logs/agent-YYYY-MM-DD.log
 ```
 
@@ -110,6 +111,21 @@ Log ผ่านตัวกรอง redact — คำที่เข้าข�
 ว่าต้องตรวจคอลัมน์ใด ไม่เดา ไม่ fail เงียบ ผลการตรวจถูกส่งขึ้น Central ให้ผู้ดูแลเห็นในหน้า Agent
 
 ## 8. Global Sync Start Date และ durable recovery
+
+For the local v1.1.22 candidate, see the [normal-sync extraction evidence](SYNC.md#normal-sync-extraction-evidence-v1122-phase-1-local).
+Install only after the matching Central has been approved and deployed. The
+existing installer and enrollment-preservation procedures still apply. Preserve
+local queue, receipts and manifests for an interrupted v1.1.21 batch. The new
+Agent validates legacy payloads before resuming and does not assume that matching
+counts prove the read completed. Recovery may require an approved fresh manual
+request when an acknowledged payload cannot be reconstructed.
+
+For Central-requested Verify, the worker keeps one local acknowledgement tied
+to its enrolled Agent ID and request ID. It writes it only after Verify succeeds
+without unresolved gaps or pause. It retries the acknowledgement on the existing
+heartbeat and remembers the latest confirmed result to ignore a stale delivery.
+Failure or pause leaves the request available to resume. Repeated failed remote
+Verify attempts are spaced five minutes apart, and a new request ID can run sooner.
 
 Local/unpublished Agent v1.1.17 baseline ประกาศ capability `remoteSyncStartDate` รับ desired policy จาก
 heartbeat บันทึก effective `syncStartDate` กับ applied revision แบบ temp+rename แล้วจึงรายงาน

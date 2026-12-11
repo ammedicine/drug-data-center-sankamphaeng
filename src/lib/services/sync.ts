@@ -9,8 +9,9 @@
 import {
   assertAgentSyncAllowed,
   assertAgentSyncAllowedForBatch,
+  SyncPausedError,
 } from "@/lib/agent-auth/sync-control";
-import { and, eq, gte, lte, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, count, eq, gte, lte, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import { db } from "@/lib/db";
 import { withWriteConflictRetry } from "@/lib/db/retry";
@@ -24,8 +25,8 @@ import {
   idempotentUploadChunkProcessor,
   type UploadChunkDatabaseTransaction,
 } from "./idempotent-upload-chunk";
-import { assessSyncCompletion } from "./sync-completion";
-import { agents, auditLogs, drugUsage, drugs, globalSyncBackfillRequests, syncBatches, syncRejects } from "@/lib/db/schema";
+import { assessSyncCompletion, assertBatchCoverage, requiresBatchCoverage } from "./sync-completion";
+import { agents, auditLogs, drugUsage, drugs, globalSyncBackfillRequests, syncBatches, syncRejects, syncUploadReceipts } from "@/lib/db/schema";
 import { newId } from "@/lib/ids";
 import {
   drugUsageRecordKey,
@@ -549,6 +550,7 @@ export async function completeBatch(input: {
           completedAt: syncBatches.completedAt,
           recordsRead: syncBatches.recordsRead,
           recordsSent: syncBatches.recordsSent,
+          recordsAccepted: syncBatches.recordsAccepted,
           recordsRejected: syncBatches.recordsRejected,
           errorMessage: syncBatches.errorMessage,
           invalidatedReason: syncBatches.invalidatedReason,
@@ -559,10 +561,31 @@ export async function completeBatch(input: {
     const [batch] = await selectBatch();
     if (!batch) throw new Error("Sync batch was not started");
     assertBatchValid(batch);
+    const [currentAgent] = await tx.select({ manualRef: agents.manualSyncBatchRef, version: agents.version,
+      control: agents.syncControlState, pauseReason: agents.pauseReason })
+      .from(agents).where(eq(agents.id, input.agent.agentId)).limit(1).for("update");
+    if (currentAgent?.control === "PAUSED") throw new SyncPausedError(currentAgent.pauseReason);
     const completion = assessSyncCompletion(batch, payload);
     if (completion.replay) return { replayed: true };
-    const [currentAgent] = await tx.select({ manualRef: agents.manualSyncBatchRef })
-      .from(agents).where(eq(agents.id, input.agent.agentId)).limit(1).for("update");
+    if (input.status === "COMPLETED" && requiresBatchCoverage(currentAgent?.version ?? null)) {
+      const receipts = await tx.select({
+        chunkRef: syncUploadReceipts.chunkRef, payloadSha256: syncUploadReceipts.payloadSha256,
+        status: syncUploadReceipts.status, accepted: syncUploadReceipts.acceptedCount,
+        rejected: syncUploadReceipts.rejectedCount,
+      }).from(syncUploadReceipts).where(and(eq(syncUploadReceipts.batchId, batch.id),
+        eq(syncUploadReceipts.agentId, input.agent.agentId)))
+        .orderBy(syncUploadReceipts.chunkRef).limit(Math.ceil(batch.recordsSent / UPLOAD_CHUNK_SIZE) + 1);
+      // These facts were written in the same transaction as each receipt. A
+      // surplus from other batches cannot make up for a missing fact here.
+      const [facts] = await tx.select({ rows: count() }).from(drugUsage).where(and(
+        eq(drugUsage.syncBatchId, batch.id), eq(drugUsage.facilityId, batch.facilityId),
+        ...(batch.rangeFrom ? [gte(drugUsage.usageDate, batch.rangeFrom)] : []),
+        ...(batch.rangeTo ? [lte(drugUsage.usageDate, batch.rangeTo)] : []),
+      ));
+      assertBatchCoverage({ batchRef: batch.batchRef, sent: batch.recordsSent,
+        accepted: batch.recordsAccepted, rejected: batch.recordsRejected,
+        ownedFacts: facts.rows, chunkSize: UPLOAD_CHUNK_SIZE, receipts });
+    }
     const servedManual = currentAgent?.manualRef === batch.batchRef;
     const servedRequest = !currentAgent?.manualRef && Boolean(
       input.agent.syncRequestedFrom &&

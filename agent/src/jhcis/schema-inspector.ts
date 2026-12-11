@@ -29,6 +29,8 @@ const UNIT_CANDIDATES = ["unitsell", "unitusage", "unitpacking"];
 const REQUIRED_TABLES = ["cdrug", "visitdrug", "visit"];
 /** unit codes in cdrug.unitsell are meaningless on their own: cdrugunitsell holds the names */
 const UNIT_LOOKUP_TABLE = "cdrugunitsell";
+const VERSION_TABLES = ["cversion", "sysversion", "cconfig"];
+const INSPECTION_TABLES = [...REQUIRED_TABLES, UNIT_LOOKUP_TABLE, "office", "chospital", ...VERSION_TABLES];
 
 export interface SchemaMapping {
   /** table.column holding the dispensed amount */
@@ -48,13 +50,20 @@ export interface SchemaMapping {
 export class SchemaInspector {
   constructor(private readonly db: JhcisConnection) {}
 
-  private async columnsOf(table: string): Promise<Set<string>> {
-    const rows = await this.db.query<RowDataPacket & { COLUMN_NAME: string }>(
-      `SELECT COLUMN_NAME FROM information_schema.COLUMNS
-        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?`,
-      [table],
+  private async columnsForInspection(): Promise<Map<string, Set<string>>> {
+    const rows = await this.db.query<RowDataPacket & { TABLE_NAME: string; COLUMN_NAME: string }>(
+      `SELECT TABLE_NAME, COLUMN_NAME FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (${INSPECTION_TABLES.map(() => "?").join(", ")})`,
+      INSPECTION_TABLES,
     );
-    return new Set(rows.map((r) => String(r.COLUMN_NAME).toLowerCase()));
+    const tables = new Map<string, Set<string>>();
+    for (const row of rows) {
+      const name = row.TABLE_NAME.toLowerCase();
+      const columns = tables.get(name) ?? new Set<string>();
+      columns.add(row.COLUMN_NAME.toLowerCase());
+      tables.set(name, columns);
+    }
+    return tables;
   }
 
   private async tableExists(table: string): Promise<boolean> {
@@ -95,8 +104,8 @@ export class SchemaInspector {
   }
 
   /** Reads this installation's own pcucode from office.offid (0000x is a placeholder). */
-  async detectPcucode(): Promise<string | null> {
-    if (await this.tableExists("office")) {
+  async detectPcucode(hasOffice?: boolean): Promise<string | null> {
+    if (hasOffice ?? await this.tableExists("office")) {
       const row = await this.db.queryOne<RowDataPacket & { offid: string }>(
         "SELECT offid FROM office WHERE offid IS NOT NULL AND offid <> '0000x' ORDER BY offid LIMIT 1",
       );
@@ -109,8 +118,8 @@ export class SchemaInspector {
     return row?.pcucode ? String(row.pcucode).trim() : null;
   }
 
-  async detectFacilityName(pcucode: string | null): Promise<string | null> {
-    if (!pcucode || !(await this.tableExists("chospital"))) return null;
+  private async detectFacilityName(pcucode: string | null, hasHospital: boolean): Promise<string | null> {
+    if (!pcucode || !hasHospital) return null;
     const row = await this.db.queryOne<RowDataPacket & { hosname: string }>(
       "SELECT hosname FROM chospital WHERE hoscode = ? LIMIT 1",
       [pcucode],
@@ -119,9 +128,9 @@ export class SchemaInspector {
   }
 
   /** JHCIS does not expose a version table on every build; best effort only. */
-  async detectJhcisVersion(): Promise<string | null> {
-    for (const table of ["cversion", "sysversion", "cconfig"]) {
-      if (!(await this.tableExists(table))) continue;
+  private async detectJhcisVersion(columns: ReadonlyMap<string, Set<string>>): Promise<string | null> {
+    for (const table of VERSION_TABLES) {
+      if (!columns.has(table)) continue;
       try {
         const row = await this.db.queryOne<RowDataPacket>(`SELECT * FROM ${table} LIMIT 1`);
         if (!row) continue;
@@ -136,7 +145,7 @@ export class SchemaInspector {
   }
 
   /** Full compatibility report + the mapping the extractor will use. */
-  async inspect(): Promise<{ report: SchemaReport; mapping: SchemaMapping | null }> {
+  async inspect(options: { includeDataQuality?: boolean } = {}): Promise<{ report: SchemaReport; mapping: SchemaMapping | null }> {
     const warnings: string[] = [];
     const tables: Record<string, boolean> = {};
 
@@ -150,17 +159,16 @@ export class SchemaInspector {
     if (charset.repaired) {
       warnings.push("ตั้งชุดอักขระของการเชื่อมต่อเป็น utf8 ให้อัตโนมัติแล้ว");
     }
+    const sourceColumns = await this.columnsForInspection();
     for (const table of REQUIRED_TABLES) {
-      tables[table] = await this.tableExists(table);
+      tables[table] = sourceColumns.has(table);
       if (!tables[table]) warnings.push(`ไม่พบตาราง ${table} ใน JHCISDB`);
     }
-    tables.office = await this.tableExists("office");
+    tables.office = sourceColumns.has("office");
 
     // Unit names live in a lookup table; without it the report would show raw
     // codes like "027" instead of "เม็ด".
-    const unitLookupCols = (await this.tableExists(UNIT_LOOKUP_TABLE))
-      ? await this.columnsOf(UNIT_LOOKUP_TABLE)
-      : new Set<string>();
+    const unitLookupCols = sourceColumns.get(UNIT_LOOKUP_TABLE) ?? new Set<string>();
     const hasUnitLookup =
       unitLookupCols.has("unitsellcode") && unitLookupCols.has("unitsellname");
     tables[UNIT_LOOKUP_TABLE] = hasUnitLookup;
@@ -171,9 +179,9 @@ export class SchemaInspector {
     }
 
     const columns: Record<string, Record<string, boolean>> = {};
-    const cdrugCols = tables.cdrug ? await this.columnsOf("cdrug") : new Set<string>();
-    const visitdrugCols = tables.visitdrug ? await this.columnsOf("visitdrug") : new Set<string>();
-    const visitCols = tables.visit ? await this.columnsOf("visit") : new Set<string>();
+    const cdrugCols = sourceColumns.get("cdrug") ?? new Set<string>();
+    const visitdrugCols = sourceColumns.get("visitdrug") ?? new Set<string>();
+    const visitCols = sourceColumns.get("visit") ?? new Set<string>();
 
     columns.cdrug = {
       drugcode: cdrugCols.has("drugcode"),
@@ -207,9 +215,9 @@ export class SchemaInspector {
     const unitColumn = UNIT_CANDIDATES.find((c) => cdrugCols.has(c)) ?? null;
     if (!unitColumn) warnings.push("ไม่พบคอลัมน์หน่วยนับใน cdrug - รายงานจะไม่มีหน่วย");
 
-    const pcucode = tables.visit ? await this.detectPcucode() : null;
-    const facilityName = await this.detectFacilityName(pcucode);
-    const dataQuality = await this.dataQuality(pcucode);
+    const pcucode = tables.visit ? await this.detectPcucode(tables.office) : null;
+    const facilityName = await this.detectFacilityName(pcucode, sourceColumns.has("chospital"));
+    const dataQuality = options.includeDataQuality === false ? undefined : await this.dataQuality(pcucode);
     if (dataQuality?.orphanVisitDrugRows) {
       warnings.push(
         `พบ ${dataQuality.orphanVisitDrugRows} รายการใน visitdrug ที่ไม่มีข้อมูล visit แล้ว ` +
@@ -227,8 +235,8 @@ export class SchemaInspector {
 
     const report: SchemaReport = {
       database: process.env.JHCIS_DB_DATABASE ?? "jhcisdb",
-      mysqlVersion: await this.db.mysqlVersion(),
-      jhcisVersion: await this.detectJhcisVersion(),
+      mysqlVersion: charset.version,
+      jhcisVersion: await this.detectJhcisVersion(sourceColumns),
       pcucode,
       facilityName,
       tables,

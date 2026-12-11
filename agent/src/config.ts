@@ -38,7 +38,7 @@ dotenv.config();
  * build when they disagree, because a fleet that all reports 1.0.0 tells an
  * operator nothing about which machines still need updating.
  */
-export const AGENT_VERSION = "1.1.21";
+export const AGENT_VERSION = "1.1.22";
 
 /**
  * Which source this build came from, stamped by the installer build script.
@@ -66,6 +66,7 @@ export const AGENT_CAPABILITIES = {
   workerLock: true,
   boundedWorkerLog: true,
   remoteUpdate: true,
+  verifyRequestAck: true,
 } as const;
 
 /**

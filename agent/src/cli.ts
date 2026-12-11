@@ -30,6 +30,7 @@ import {
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { userInfo } from "node:os";
+import { isSupersedableRecoveryError } from "@shared/sync-control";
 
 import { CentralClient } from "./central/client";
 import { JhcisConnection, UnsafeJhcisCharsetError } from "./jhcis/connection";
@@ -44,6 +45,7 @@ import {
   updateCheckStartTime,
 } from "./schedule";
 import { OfflineQueue } from "./queue/queue";
+import { syncPaused } from "./control";
 import { NormalSyncRecoveryStore } from "./recovery";
 import { nextBatchRef, SyncRunner, type SyncMode } from "./sync";
 import { adoptHistoricalBackfill, type HistoricalBackfillContext } from "./historical-backfill";
@@ -264,14 +266,14 @@ async function sync(): Promise<void> {
       }),
     );
     console.log(
-      `${result.batchRef}: อ่าน ${result.recordsRead} · ส่ง ${result.recordsSent} · ` +
+      `${result.batchRef}: จำนวนแถวที่ส่ง ${result.recordsSent} · ` +
         `บันทึก ${result.accepted} · ปฏิเสธ ${result.rejected} · ค้าง ${result.pendingChunks} chunk`,
     );
 
     const check = result.reconciliation;
     if (check) {
       console.log(
-        `ตรวจสอบหลังซิงก์: JHCIS ${check.expected} · ศูนย์กลาง ${check.central} · ` +
+        `ตรวจสอบชุดซิงก์: อ่านได้ ${check.expected} · ศูนย์กลางรับ ${check.central} · ` +
           `ปฏิเสธ ${check.rejected} · ขาด ${check.gap}`,
       );
       if (check.repairedMonths.length) {
@@ -279,7 +281,7 @@ async function sync(): Promise<void> {
           `  ซิงก์ซ้ำอัตโนมัติ ${check.repairedMonths.length} เดือน (${check.repairedMonths.join(", ")})`,
         );
       }
-      console.log(check.gap === 0 ? "  ข้อมูลครบถ้วน" : "  ยังขาดข้อมูล ระบบจะพยายามใหม่รอบถัดไป");
+      if (check.gap > 0) console.log("  ยังขาดข้อมูล ระบบจะพยายามใหม่รอบถัดไป");
     }
     await runner.heartbeat(result.pendingChunks ? "ERROR" : "ONLINE");
   } catch (error) {
@@ -314,7 +316,7 @@ async function verify(): Promise<void> {
 
   console.log(`ตรวจสอบ ${result.checked} เดือน`);
   if (!result.mismatched.length) {
-    console.log("ข้อมูลครบถ้วน ตรงกับ JHCIS ทุกเดือน");
+    console.log("ยอดรายเดือนตรงกัน ยังไม่ได้ยืนยันข้อมูลรายรายการ");
     return;
   }
   console.log(`พบเดือนที่ข้อมูลไม่ตรงกัน ${result.mismatched.length} เดือน:`);
@@ -330,11 +332,11 @@ async function verify(): Promise<void> {
   if (result.unresolved.length) {
     console.log(
       `
-ยังไม่ตรงกัน ${result.unresolved.length} เดือน - เป็นแถวที่ข้อมูลต้นทางไม่ผ่านการตรวจสอบ` +
-        " (ดูเหตุผลรายแถวได้ที่หน้าเว็บ หัวข้อประวัติการซิงก์)",
+ยอดรายเดือนยังต่างกัน ${result.unresolved.length} เดือน ไม่มีการลบข้อมูล`,
     );
     for (const row of result.unresolved) {
-      console.log(`  ${row.month}  JHCIS ${row.jhcis}  ศูนย์กลาง ${row.central}`);
+      const surplus = row.central > row.jhcis ? " (ศูนย์กลางมีรายการมากกว่า JHCIS)" : "";
+      console.log(`  ${row.month}  JHCIS ${row.jhcis}  ศูนย์กลาง ${row.central}${surplus}`);
     }
   }
 }
@@ -507,7 +509,7 @@ async function run(): Promise<void> {
     syncRanAt?: string,
   ) => {
     try {
-      const config = await runner.heartbeat(state, error, syncRanAt);
+      const config = await runner.heartbeat(state, error, syncRanAt, true);
       writeStatus({ centralConnected: true });
       return config;
     } catch (heartbeatError) {
@@ -599,6 +601,7 @@ async function run(): Promise<void> {
   // restart: the file is re-read on every tick.
   const TICK_MS = 30_000;
   let lastHeartbeat = Date.now();
+  let verifyRetry: { request: string | null; after: number } | undefined;
 
   setInterval(() => {
     // Every rejection is caught here. An unhandled one inside a `void`
@@ -660,11 +663,15 @@ async function run(): Promise<void> {
       const heartbeatDue = Date.now() - lastHeartbeat >= heartbeatEvery * 1000;
       if (heartbeatDue) {
         lastHeartbeat = Date.now();
-        const config = await safeHeartbeat(running ? "SYNCING" : "ONLINE");
+        const previous = loadStatus();
+        const recoveryError = previous.batchRef &&
+          isSupersedableRecoveryError(previous.lastError, previous.batchRef) ? previous.lastError : null;
+        const config = await safeHeartbeat(running ? "SYNCING" : recoveryError ? "ERROR" : "ONLINE",
+          running ? undefined : recoveryError ?? undefined);
         // "Sync Now" pressed in the web app: central cannot reach into this
         // LAN, so the request rides back on the heartbeat response.
         // "ตรวจสอบความครบถ้วน" is a heavier request than a plain sync: it
-        // reconciles every month with JHCIS and re-sends only what is missing.
+        // compares monthly counts and reprocesses windows with a deficit.
         if (config?.historicalBackfill) {
           const context = adoptHistoricalBackfill(config.historicalBackfill, nextBatchRef);
           await runOnce(
@@ -674,25 +681,28 @@ async function run(): Promise<void> {
           );
           return;
         }
-        if (config?.verifyRequested && !config.manualSyncBatchRef) {
+        if (config?.manualSyncBatchRef || config?.syncRequested) {
+          const from = config.syncRequestedFrom;
+          const to = config.syncRequestedTo;
+          await runOnce("central request", from && to ? { from, to } : undefined, undefined,
+            config.manualSyncBatchRef ?? undefined);
+          return;
+        }
+        if (config?.verifyRequested && !running && !stopping && !syncPaused() &&
+          (!verifyRetry || verifyRetry.request !== (config.verifyRequestId ?? null) || Date.now() >= verifyRetry.after)) {
           running = true;
+          verifyRetry = { request: config.verifyRequestId ?? null, after: Date.now() + 5 * 60_000 };
           try {
             log.info("verify requested by an operator");
-            await withSyncLock("verify (central request)", () => runner.verify({}));
+            await withSyncLock("verify (central request)", () => runner.verifyRequested(config.verifyRequestId));
           } catch (error) {
+            if (error instanceof SyncLockedError) return;
             const message = error instanceof Error ? error.message : String(error);
             log.error("verify failed", { error: message });
             writeStatus({ phase: "error", syncPhase: "ERROR", lastError: message });
           } finally {
             running = false;
           }
-          return;
-        }
-        if (config?.manualSyncBatchRef || config?.syncRequested) {
-          const from = config.syncRequestedFrom;
-          const to = config.syncRequestedTo;
-          await runOnce("central request", from && to ? { from, to } : undefined, undefined,
-            config.manualSyncBatchRef ?? undefined);
           return;
         }
       }

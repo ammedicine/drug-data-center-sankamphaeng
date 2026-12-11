@@ -25,6 +25,7 @@ import { ROLE_LABELS } from "@/lib/shared/roles";
 import { lookupLatestAgentRelease } from "@/lib/services/agent-release";
 import {
   getFleetSummary,
+  lastSeen,
   listAgents,
   listRunningBatches,
   listSyncBatches,
@@ -65,7 +66,7 @@ export default async function SyncPage() {
     effectiveStatus: agent.effectiveStatus,
     jhcisState: agent.jhcisState,
     pendingBatches: agent.pendingBatches,
-    lastHeartbeatAt: agent.lastHeartbeatAt,
+    lastSeenAt: lastSeen(agent),
     lastSuccessfulSyncAt: agent.lastSuccessfulSyncAt,
     lastSyncedVisitDate: agent.lastSyncedVisitDate,
     lastError: agent.lastError,

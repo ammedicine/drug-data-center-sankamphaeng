@@ -225,4 +225,92 @@ describe.skipIf(process.env.SDC_PHASE1_MYSQL_FIXTURE !== "1")("purge on disposab
     expect(await sync.completeBatch({ agent, batchId: newBatch.batchId, batchRef: ref,
       status: "COMPLETED", recordsRead: 1, recordsSent: 1, lastVisitDate: day })).toEqual({ replayed: false });
   }, 20_000);
+
+  it("does not let a facility surplus mask missing batch-owned facts on v1.1.22", async () => {
+    const agent = fixtureAgent("a1");
+    const other = fixtureAgent("a2");
+    const day = "2026-11-26";
+    await sql!.query("UPDATE agents SET version='1.1.22' WHERE id='a1'");
+    await sql!.query("UPDATE agents SET version='1.1.21' WHERE id='a2'");
+    const target = "SYNC-COVERAGE-1";
+    const competing = "SYNC-COVERAGE-2";
+    const wanted = { ...record, visitNo: 8320, usageDate: day };
+    const surplus = { ...wanted, visitNo: 8321 };
+    const first = await start(agent, target, day, day);
+    await sync.ingestIdempotentUsageChunk(chunk(agent, target, wanted));
+    const second = await start(other, competing, day, day);
+    const body = { batchRef: competing, pcucode: other.expectedPcucode, sourceVersion: null, records: [wanted, surplus] };
+    await sync.ingestIdempotentUsageChunk({ ...body, agent: other,
+      chunkRef: `${competing}:000001`, payloadSha256: syncUploadPayloadSha256(body) });
+    await expect(sync.completeBatch({ agent, batchId: first.batchId, batchRef: target,
+      status: "COMPLETED", recordsRead: 1, recordsSent: 1, lastVisitDate: day }))
+      .rejects.toMatchObject({ code: "SYNC_COMPLETION_CONFLICT" });
+    const [targets] = await sql!.query<mysql.RowDataPacket[]>("SELECT status FROM sync_batches WHERE id=?", [first.batchId]);
+    expect(targets[0].status).toBe("UPLOADING");
+    await expect(sync.completeBatch({ agent: other, batchId: second.batchId, batchRef: competing,
+      status: "COMPLETED", recordsRead: 1, recordsSent: 2, lastVisitDate: day })).resolves.toEqual({ replayed: false });
+
+    const fresh = "SYNC-COVERAGE-3";
+    const freshBatch = await sync.startBatch({ agent, batchRef: fresh, rangeFrom: day, rangeTo: day,
+      mode: "MANUAL_RANGE", recordsRead: 0 });
+    await sync.ingestIdempotentUsageChunk(chunk(agent, fresh, wanted));
+    const completion = { agent, batchId: freshBatch.batchId, batchRef: fresh, status: "COMPLETED" as const,
+      recordsRead: 0, recordsSent: 1, lastVisitDate: day };
+    expect(await sync.completeBatch(completion)).toEqual({ replayed: false });
+    expect(await sync.completeBatch(completion)).toEqual({ replayed: true });
+  }, 20_000);
+
+  it("keeps Verify separate from sync, coalesces requests, and rejects stale or premature acknowledgements", async () => {
+    const { db } = await import("@/lib/db");
+    const { agents } = await import("@/lib/db/schema");
+    const { and, eq } = await import("drizzle-orm");
+    const { legacyVerifyRequested } = await import("@/lib/agent-auth/verify");
+    const { requestAgentVerification, verifyHeartbeatUpdate, verifyHeartbeatConfig } =
+      await import("@/lib/services/verify-requests");
+    const a = { id: "a1", facilityId: "f1" };
+    const b = { id: "b1", facilityId: "f2" };
+    const key = (agent: typeof a) => and(eq(agents.id, agent.id), eq(agents.facilityId, agent.facilityId));
+    const read = async (agent: typeof a) => (await db.select({ pending: agents.verifyRequestedAt,
+      lastSync: agents.lastSyncAt, heartbeat: agents.lastHeartbeatAt }).from(agents).where(key(agent)).limit(1))[0];
+    const acknowledge = (at: Date, token?: string) => db.update(agents).set(verifyHeartbeatUpdate(at, token)).where(key(a));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const issued = new Date("2026-12-11T10:00:00.250Z");
+      vi.setSystemTime(issued);
+      for (const fixture of [a, b]) await db.update(agents).set({ verifyRequestedAt: null, lastHeartbeatAt: null,
+        lastSyncAt: null, capabilities: { verifyRequestAck: true } }).where(key(fixture));
+      expect(await Promise.all([requestAgentVerification(a), requestAgentVerification(a), requestAgentVerification(b)]))
+        .toEqual([true, true, true]);
+      const token = (await read(a)).pending!.toISOString();
+      expect(token).toBe("2026-12-11T10:00:00.000Z");
+      await db.update(agents).set({ lastSyncAt: new Date("2026-12-11T10:01:00Z") }).where(key(a));
+      const offline = new Date("2026-12-13T10:00:00.250Z");
+      vi.setSystemTime(offline);
+      const waiting = await read(a);
+      expect(legacyVerifyRequested(waiting.pending, waiting.lastSync)).toBe(false);
+      expect(verifyHeartbeatConfig({ supported: true, legacyRequested: false, pending: waiting.pending, now: offline }))
+        .toEqual({ verifyRequested: true, verifyRequestId: token });
+      expect(await requestAgentVerification(a)).toBe(true);
+      expect((await read(a)).pending!.toISOString()).toBe(token);
+      await acknowledge(offline, "2026-12-11T09:59:59.000Z");
+      expect((await read(a)).pending!.toISOString()).toBe(token);
+      await acknowledge(offline, token);
+      expect((await read(a)).pending).toBeNull();
+      expect((await read(b)).pending!.toISOString()).toBe(token);
+
+      expect(await requestAgentVerification(a)).toBe(true);
+      const next = (await read(a)).pending!.toISOString();
+      expect(next).toBe("2026-12-13T10:00:01.000Z");
+      await acknowledge(offline, next);
+      await acknowledge(new Date("2026-12-12T10:00:00.000Z"), token);
+      expect((await read(a)).heartbeat!.toISOString()).toBe("2026-12-13T10:00:00.000Z");
+      await acknowledge(new Date(next), token);
+      expect((await read(a)).pending!.toISOString()).toBe(next);
+      await acknowledge(new Date(next), next);
+      await acknowledge(new Date(next), next);
+      expect((await read(a)).pending).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 20_000);
 });

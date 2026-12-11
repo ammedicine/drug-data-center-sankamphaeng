@@ -213,3 +213,21 @@ export function controlAckState(input: {
   }
   return input.desired === "PAUSED" ? "PAUSE_PENDING" : "RESUME_PENDING";
 }
+/** Recovery failures tied to this exact batch that a fresh operator request may replace. */
+export function isSupersedableRecoveryError(error: string | null | undefined, batchRef: string): boolean {
+  if (!error) return false;
+  return error.startsWith(`Acknowledged chunk payload changed during recovery (${batchRef}:`) ||
+    error === `Durable chunks and receipts do not match completed extraction (${batchRef})` ||
+    error === `Receipt-backed coverage does not match the extracted batch (${batchRef})`;
+}
+
+export function canReplaceOutstandingSync(input: {
+  batchRef: string;
+  batchStatus?: string;
+  agentStatus: string;
+  lastError: string | null;
+}): boolean {
+  if (input.batchStatus === "FAILED" || input.batchStatus === "ABORTED") return true;
+  return (input.batchStatus === "STARTED" || input.batchStatus === "UPLOADING") &&
+    input.agentStatus === "ERROR" && isSupersedableRecoveryError(input.lastError, input.batchRef);
+}

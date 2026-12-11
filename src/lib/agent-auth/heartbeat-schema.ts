@@ -58,6 +58,8 @@ export const heartbeatSchema = z.object({
     unresolved: z.number().int().min(0),
   }).optional(),
   syncRanAt: z.string().datetime().nullable().optional(),
+  verifyAcknowledgedRequestId: z.string().datetime({ precision: 3 })
+    .regex(/\.000Z$/).optional(),
 
   /* ------------------------------------------ what this build is and can do */
   buildId: z.string().max(40).nullable().optional(),

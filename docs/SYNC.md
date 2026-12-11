@@ -178,6 +178,282 @@ Agent v1.1.20 ยังส่ง normal sync ผ่านโพรโทคอ�
   เมื่อช่วงใหม่ไม่ครอบคลุม ให้คง deferred artifacts ไว้สำหรับการตรวจ ไม่ใช้การลบไฟล์หรือ reset
   watermark เป็นวิธีข้ามข้อผิดพลาด
 
+### Normal sync extraction evidence v1.1.22 (Phase 1, local)
+
+- RPST-05954 had two batches with `recordsRead` 43,588 and 43,603, and acknowledged
+  totals 43,589 and 43,604 respectively. In v1.1.21, `countUsage()` and the
+  paged stream used separate reads, and the recovery store rejected the larger
+  actual count. A subsequent attempt stopped at acknowledged chunk 88. The
+  historical cause of the source-count difference remains unverified.
+- `recordsRead` remains the estimate sent to `sync/start` and echoed at completion.
+  The actual row count, final sequence and ordered chunk-hash digest are persisted
+  together by atomic rename after the stream ends normally. Pause and extraction
+  errors do not produce evidence of EOF. Receipt totals and old manifest phases
+  alone do not establish EOF. A legacy batch can re-read and match the old hashes,
+  or stop with its evidence intact if the result can no longer be reconstructed.
+- Normal reconciliation uses the durable ledger for the exact batch. Central
+  checks contiguous receipts, accepted/rejected counters and the facts owned by
+  that Agent's batch before completing for v1.1.22. Existing rows from other
+  batches are outside the check. Documented rejects remain separately accounted
+  for, and surplus facts are retained. Overlapping late writes by a second Agent
+  in the same facility can conservatively block completion if ownership moved.
+- For normal sync, the previous count-based monthly skip and repair described
+  above are superseded. Scheduled runs still use their existing schedule and
+  bounded requested window, but read that window rather than treating equal
+  monthly totals as coverage. Compare load and traffic in a single-Agent canary.
+  The proof covers the rows emitted by the paged read. Concurrent source edits
+  can still change what the reader sees between pages since there is no single
+  point-in-time JHCIS snapshot.
+  Historical backfill and the explicit monthly Verify workflow remain separate.
+- An identical healthy manual request keeps its existing reference. An operator
+  can replace a terminal failed/aborted request or an open request with a matching
+  batch-specific recovery failure. The existing supersession and deferred-queue
+  safeguards still apply. Before Phase 1.1 an ordinary sync could mask a Verify
+  through `lastSyncAt`. The Phase 1.1 candidate uses the approved
+  [request-specific Verify heartbeat](API.md#post-apiagentheartbeat). Manual sync
+  takes priority and leaves Verify pending. Pause, failed or unresolved Verify,
+  and disconnection leave the request pending. Legacy Agents retain the old
+  boolean behavior until they upgrade.
+- For RPST-05954, first retain the manifest, queue and receipts, and inspect only
+  metadata and the exact failed sequence. If a complete, matching extraction
+  cannot be proved, request owner approval for an exact-range fresh manual batch
+  after the matching Central rollout and Agent canary. Never synthesize an EOF
+  marker or force-complete the old batch on the strength of its receipt total.
+- Phase 1 local synthetic regressions exercise both RPST-05954 count pairs, smaller and
+  empty extracts, source changes between count and read, pause during extraction
+  and upload, interrupted EOF persistence, completion reply loss, stale manual
+  supersession, and batch-scoped reconciliation against a facility surplus. The
+  three focused suites passed 41/41, including the disposable Central MySQL
+  fixture. The broader run passed 732/734, with two failures in the remote-update
+  concurrency suite following a MySQL deadlock. The same deadlock recurred on
+  an isolated rerun of that suite. Two runs from a clean baseline snapshot
+  passed 17/17 before Phase 1.1 identified and fixed the lock contention.
+  Web lint, Web and Agent typechecks, and the production Web build
+  passed. The live-JHCIS pipeline suite was excluded.
+- Phase 1.1 local regression passed 741/741, and the focused rerun passed 65/65,
+  with the disposable Central MySQL fixture enabled. The Verify cases include
+  legacy heartbeat payloads, offline delivery, a sync timestamp changing while
+  Verify is pending, same-second duplicate requests, pause, unresolved results,
+  worker restart and stale acknowledgements. The live-JHCIS pipeline suite was
+  excluded again.
+
+### v1.1.22 Phase 2 clinical-load gate (local, blocked)
+
+The JHCIS SQL audit covered schema inspection, date bounds, counting, extraction,
+drug master, monthly audit/Verify and recovery. Source queries use read-only
+statements. The existing exact `SET NAMES utf8` changes session encoding only.
+The candidate adds no source locking reads, explicit table locks, snapshots,
+transactions, writes or schema changes. New locks belong to Central. The source
+pool uses two connections, 10-second connection, 20-second acquire and
+120-second statement timeouts, and 400-visit keyset pages. The orphan query
+still reads its result in one query and
+uses `DATE(dateupdate)`; large orphan sets remain a boundedness concern.
+
+On loopback MySQL 8.4.3, three interleaved rounds per engine and mode compared the
+v1.1.21 release source `8a96f5f` with the v1.1.22 candidate. Each case had 43,605
+synthetic dispensing rows and an independent simulated clinical writer on the
+same tables. The scheduled case used an eight-day window with matching Central
+totals. These values show v1.1.21 → v1.1.22. Agent CPU, peak RSS, run duration and
+summed SQL time are trial medians. Writer latency includes the local round trip
+and uses pooled samples. It is a measure of delayed writes, not an engine-only
+lock timer. Per-statement MySQL CPU was unavailable in this configuration.
+
+| Engine and sync mode | Source queries | SQL time (s) | Run time (s) | Agent CPU (s) | Peak RSS (MiB) | Writer p95 / max (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| MyISAM scheduled | 19 → 96 | 2.87 → 16.16 | 3.02 → 18.34 | 0.38 → 5.75 | 85 → 170 | 1,186 / 3,667 → 43 / 2,838 |
+| InnoDB scheduled | 19 → 96 | 1.66 → 8.76 | 1.91 → 13.96 | 0.42 → 6.19 | 85 → 159 | 8.3 / 47 → 12.0 / 175 |
+| MyISAM manual | 96 → 96 | 18.49 → 23.44 | 19.49 → 25.31 | 5.69 → 6.58 | 156 → 170 | 52 / 3,166 → 34 / 3,666 |
+| InnoDB manual | 96 → 96 | 7.72 → 8.16 | 10.87 → 14.20 | 6.00 → 6.28 | 156 → 160 | 8.2 / 56 → 12.8 / 138 |
+
+The scheduled reader now streams the rolling window instead of skipping it on
+matching aggregate counts. The fivefold increase in scheduled reads and the
+increase in sustained source load block rollout. The first InnoDB run showed a
+longer writer tail; the follow-up did not reproduce that direction. MyISAM
+exhibited seconds-long writes in both versions despite the lack of explicit
+source locks. Preserve the exact receipt and reconciliation guarantees when
+reducing scheduled work. Re-run the two-engine gate before For-dev installation.
+
+Three additional scheduled trials on the same local MySQL instance measured
+process-wide server CPU and working set from the PID listening on 3306. This
+includes the simulated writer. Median CPU per run rose from 2.16 to 10.55 seconds
+on MyISAM and from 0.63 to 4.58 seconds on InnoDB. Median peak server working set
+was 389 → 392 MiB and 397 → 396 MiB respectively. The listener did not own port
+3333. The scheduled query increase reproduced on both engines.
+
+The extracted v1.1.22 executables also passed a separate signed loopback UAT
+using synthetic JHCIS rows and a Central fixture. Changes between count and
+read produced 43,588 → 43,589, 43,603 → 43,604 and 43,605 → 43,604 with 88
+receipts and a completed watermark. Lost completion response replay committed
+once. A changed chunk 88 on a legacy manifest was refused. A new narrower
+manual batch superseded it without purge or forced completion and retained the
+deferred manifest and old receipt. This test did not install the package.
+
+The `/sync` and `/admin/agents` controls use the same manual-range server
+action. Submitting both form shapes to that action in a disposable Central
+fixture retained the same healthy command reference. Verify remained pending
+during manual sync, and a known chunk 88 failure authorized a replacement for
+the same range. The existing local regressions also exercised pause, worker
+restart, offline recovery and an interrupted updater with fixtures. The two
+pages were checked at their shared action boundary, without browser clicks.
+
+### v1.1.22 Phase 2.1 scheduled-read optimization (local)
+
+The prior scheduled fast path called `narrowToMissing`, pairing the JHCIS monthly
+tally with `sync/audit`. It skipped equal totals. Phase 1 removed that shortcut
+from normal completion and every fresh scheduled window reached `countUsage`,
+`streamUsage`, orphan lookup and drug-master extraction. This is the source
+of the increase from 19 to 96 reads in the Phase 2 fixture.
+
+Phase 2.1 groups schema metadata discovery into one scoped read, reuses the
+server version from the existing charset check, and leaves the full-table
+orphan-count diagnostic in `agent doctor`. Routine sync, heartbeat and Verify
+do not repeat that diagnostic. A scheduled window with a valid watermark
+reads only the upper source bound when needed. A `COMPLETING` manifest can
+retry its existing Central completion after checking the facility, durable
+chunks and receipts, without opening JHCIS. Fresh, legacy and incomplete
+extractions still validate the actual source. The historical upload and
+receipt rules are unchanged.
+
+The existing Central audit returns monthly row counts only. The existing
+recovery probe validates a batch identity and invalidation, while an exact
+completion replay confirms the earlier commit. Neither proves that all the
+current source keys and values are still present in Central. An equal total can
+hide an edited quantity or a missing key offset by a surplus key. Fresh
+nonempty windows therefore still require record-level extraction with the
+current contract. The Phase 2 orphan extraction query remains unpaginated.
+It materializes unmatched rows within the requested window and can still hold
+a MyISAM read lock while the statement runs. This query was measured with the
+same fixture shape and was kept out of the optimization.
+
+The comparative fixture ran 48 trials on the Phase 2 host with the same
+43,605-row dataset and concurrent simulated clinical writer. Each version ran
+three times per engine and scenario. The new-record scenario adds one row.
+Numbers compare v1.1.21 with optimized v1.1.22. Reads and SQL times are medians.
+Writer p95 and maximum pool the active samples from the three trials.
+
+| Engine | Scheduled case | Read queries | SQL time (s) | Writer p95 / max (ms) |
+| --- | --- | --- | --- | --- |
+| MyISAM | Unchanged | 19 → 81 | 2.23 → 10.98 | 1774.1 / 2750.0 → 59.9 / 2035.3 |
+| MyISAM | New record | 97 → 81 | 13.04 → 9.87 | 44.9 / 1895.3 → 42.4 / 1777.5 |
+| MyISAM | Changed record | 19 → 81 | 2.52 → 10.34 | 1919.9 / 2185.8 → 43.3 / 1726.6 |
+| MyISAM | Missing Central key offset by surplus | 19 → 81 | 2.14 → 10.27 | 1704.4 / 1787.3 → 47.6 / 1568.5 |
+| InnoDB | Unchanged | 19 → 81 | 0.57 → 4.44 | 6.17 / 27.8 → 6.32 / 62.6 |
+| InnoDB | New record | 97 → 81 | 5.00 → 4.04 | 7.97 / 150.5 → 6.03 / 31.9 |
+| InnoDB | Changed record | 19 → 81 | 0.55 → 4.45 | 4.42 / 7.68 → 6.67 / 28.1 |
+| InnoDB | Missing Central key offset by surplus | 19 → 81 | 0.66 → 4.04 | 4.91 / 17.5 → 11.5 / 110.8 |
+
+The candidate synchronized each edited value and restored each missing key in
+all three trials per engine. v1.1.21 skipped both cases because the monthly
+counts matched. The candidate left surplus Central keys intact. The
+new-record case reduced reader queries by 16.5% and cumulative read time by
+24.3% on MyISAM and 19.1% on InnoDB.
+
+**Phase 2.2 NO-GO.** Unchanged windows increased MySQL process CPU from
+2.20 to 9.48 seconds on MyISAM and from 0.50 to 4.70 seconds on InnoDB.
+MySQL peak working set stayed within 0.3% across the cases. For unchanged
+windows, Agent peak RSS rose from 85.4 to 162.6 MiB on MyISAM and from 85.6
+to 156.8 MiB on InnoDB. MyISAM cumulative table write-lock time for that
+case rose from 2.10 to 4.20 seconds even as the pooled p95 fell. The candidate's
+longer run produced many more unblocked writer samples, so p95 alone cannot
+establish that contention improved. The MySQL table timer does not capture
+InnoDB row lock waits. The remaining fresh-window cost fails the clinical-load
+gate. Skipping those reads safely requires source change evidence and
+record-level coverage evidence from Central for the same window.
+
+The local regression run passed 742/742, with the live-JHCIS pipeline
+excluded. Focused regressions passed 72/72. Lint, Web and Agent typechecks,
+production Web build and `git diff --check` passed. The isolated TiDB fixture
+again held the two-slot maximum with eight contenders and verified release,
+cancellation, expiry, duplicate delivery and Agent compatibility.
+
+### v1.1.22 Phase 2.1.1 reporting consistency policy (local)
+
+Scheduled sync with a saved watermark reads from the watermark minus the
+configured reprocessing days, clamped to the configured start-date floor,
+through the current sync calendar date. It does not discover the historical
+MIN/MAX, estimate a row count, or run a monthly reconciliation query. A
+scheduled batch sends zero in the existing `recordsRead` estimate field when
+no estimate was taken. The extracted row count and Central receipt counters
+carry the actual totals. Initial collection without a watermark and explicit
+manual sync retain their range and optional progress estimate behavior.
+
+Normal completion requires extraction EOF, the durable chunk ledger and
+matching upload receipts, hashes and Central acceptance. Source counts can
+change while the reader or uploader is running without invalidating that
+batch. The watermark is the end of the processed window after Central
+completion. New or edited rows within the reprocessing window can be picked
+up on a later cycle. Rows dated before that window need an explicit Manual
+Sync. Historical backfill keeps its existing separate rules.
+
+Explicit Verify compares monthly totals and can reprocess a window with a
+deficit. Matching totals do not prove key or value equality. A same-count
+historical edit requires Manual Sync to reread the range. Verify includes
+months present only in Central and reports surplus or other unresolved
+differences without deleting records. The exact request acknowledgement
+still requires a finished Verify with no unresolved count differences.
+
+The synthetic regression passed 744/744, including the two RPST-05954
+estimate-to-extraction cases (43,588 to 43,589 and 43,603 to 43,604).
+The focused run passed 74/74. Lint, Agent and Web typecheck, and the
+production Web build passed. The live-JHCIS pipeline was excluded.
+
+The Phase 2 benchmark was repeated in 48 trials on the same 43,605-row
+fixture with concurrent simulated writes. The benchmark pins the
+scheduled end date to compare the same window. The regression suite
+separately verifies the automatic calendar end date and absence of a
+source bounds query. Values below are medians from v1.1.21 to Phase 2.1.1.
+
+| Scheduled case | Read queries | MyISAM cumulative query time (s) | InnoDB cumulative query time (s) |
+| --- | --- | --- | --- |
+| Unchanged | 19 → 79 | 2.11 → 7.12 | 0.59 → 4.97 |
+| New record | 97 → 79 | 12.48 → 7.44 | 5.49 → 3.86 |
+| Changed record | 19 → 79 | 2.31 → 6.97 | 0.59 → 3.85 |
+| Missing Central key offset by surplus | 19 → 79 | 2.17 → 7.53 | 0.74 → 3.71 |
+
+The candidate sent the changed value and missing key on all three trials
+per engine. In the unchanged case, MySQL process CPU rose from 2.00 to
+7.23 seconds on MyISAM and from 0.66 to 3.45 seconds on InnoDB. MyISAM
+aggregate table write-lock time increased from 1.98 to 2.53 seconds. Its
+pooled writer p95 fell from 1,724.5 to 43.6 ms across 52 and 1,312 samples,
+respectively. InnoDB writer p95 rose from 4.80 to 8.69 ms. Its worst measured
+write in the changed-record case rose from 10.8 to 94.3 ms. The table
+lock measure does not include InnoDB row lock waits.
+
+**Phase 2.2 remains NO-GO.** The routine reader now avoids two more queries
+than in Phase 2.1. The source CPU and contention measurements still fail the
+clinical-load gate for this populated reprocessing window.
+
+### v1.1.22 Phase 2.2 realistic workload check (local)
+
+The fixture uses 198 dispensing rows on ordinary days and 600 on one clinic
+day per week. Each scheduled/catch-up window includes the existing seven
+reprocessing days. Three trials per engine and window ran against disposable
+loopback fixtures with one simulated clinical writer. These are per-facility
+measurements. The ten clinics use separate JHCIS databases.
+
+| Nominal window | Rows read | Queries | MyISAM write p95 / max (ms) | InnoDB write p95 / max (ms) |
+| --- | --- | --- | --- | --- |
+| 1 day | 2,388 | 9 | 58.6 / 86.7 | 7.4 / 26.2 |
+| 3 days | 2,784 | 11 | 4.2 / 111.4 | 5.9 / 36.8 |
+| 7 days | 3,576 | 11 | 57.2 / 103.2 | 9.8 / 158.9 |
+| 30 days | 9,738 | 23 | 54.8 / 300.1 | 8.1 / 23.1 |
+
+At 30 days, median cumulative read time and MySQL process CPU were
+1.27 seconds and 1.13 seconds on MyISAM, and 0.87 seconds and 0.59 seconds
+on InnoDB. Agent peak RSS medians were 118.1 and 116.8 MiB respectively.
+MySQL working set stayed below 476 MiB in the measured cases.
+The MyISAM 30-day writer had an idle p95 of 6.2 ms and cumulative table
+write-lock time during the run of 707.2 ms. The table timer does not include
+InnoDB row lock waits. The 43,605-row stress fixture and Phase 2.1.1
+contention results remain part of the release evidence.
+
+The installed bundle passed both RPST-05954 estimate mismatches, one
+below-estimate extraction, lost completion acknowledgement with one Central
+commit, and legacy sequence 88 conflict with exact supersession and the old
+receipt preserved. This validates delivery and recovery. The realistic
+MyISAM contention and earlier stress result keep the clinical-load gate
+open and Phase 3 at NO-GO.
+
 ### 4.1 ผู้ผลิต/ผู้บริโภค + คิวมีขอบเขต (2026-09-06)
 
 เดิมเป็นสองขั้นเรียงกัน: อ่าน JHCIS จนครบ **แล้วค่อย** เริ่มส่ง แปลว่าไม่มีอะไรถึงศูนย์กลาง

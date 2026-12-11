@@ -75,17 +75,17 @@ describe("what verify says when it checked nothing", () => {
     expect(result.mismatched).toEqual([]);
   }, 60_000);
 
-  it("prints the skipped wording, not the complete wording", () => {
+  it("distinguishes a paused Verify from matching monthly totals without claiming row completeness", () => {
     // The printing lives in the CLI, so the CLI is what is checked. A paused
     // run must not reach the sentence that claims every month matched.
     const cli = readFileSync(resolve(process.cwd(), "agent/src/cli.ts"), "utf8");
     const verifySection = cli.slice(cli.indexOf("async function verify"));
     const skipIndex = verifySection.indexOf('result.skipped === "PAUSED"');
-    const completeIndex = verifySection.indexOf("ข้อมูลครบถ้วน ตรงกับ JHCIS ทุกเดือน");
+    const matchedIndex = verifySection.indexOf("ยอดรายเดือนตรงกัน ยังไม่ได้ยืนยันข้อมูลรายรายการ");
     expect(skipIndex).toBeGreaterThan(-1);
-    expect(completeIndex).toBeGreaterThan(-1);
-    // The paused branch returns before the completeness claim is reachable.
-    expect(skipIndex).toBeLessThan(completeIndex);
+    expect(matchedIndex).toBeGreaterThan(-1);
+    expect(skipIndex).toBeLessThan(matchedIndex);
+    expect(verifySection).not.toContain("ข้อมูลครบถ้วน ตรงกับ JHCIS ทุกเดือน");
     expect(verifySection).toContain("ข้ามการตรวจสอบ เนื่องจาก Agent ถูกหยุดโดยผู้ดูแลระบบ");
     expect(verifySection).toContain("ยังไม่ทราบความครบถ้วน");
   });

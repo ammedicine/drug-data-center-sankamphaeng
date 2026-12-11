@@ -244,6 +244,7 @@ export interface HeartbeatRequest {
    * sync, and a sync happened, even though there was nothing to carry.
    */
   syncRanAt?: string | null;
+  verifyAcknowledgedRequestId?: string;
   /**
    * The network card this agent actually reaches Central through. Reported so
    * an operator can tell which physical machine a สถานบริการ is syncing from -
@@ -280,6 +281,8 @@ export interface AgentConfigResponse {
   safeSyncRecovery?: boolean;
   /** an operator asked for a full month-by-month reconciliation */
   verifyRequested: boolean;
+  /** Present on Central versions that support durable Verify acknowledgement. */
+  verifyRequestId?: string | null;
 
   /**
    * The centre's instruction about whether to sync at all.

@@ -14,14 +14,13 @@
  *                         audited; a stuck row is timed out.
  *
  * Nothing here holds state in memory across requests. Vercel would lose it.
- * The bound on concurrent installs is a conditional UPDATE against a count in
- * the same table, so two heartbeats arriving in the same second on two
- * function instances cannot both take the last slot.
+ * Slot reservations serialize on one Central settings row, including across
+ * concurrent heartbeats handled by separate instances.
  */
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 
 import { db } from "@/lib/db";
-import { agents, agentUpdateCommands, auditLogs, facilities, users } from "@/lib/db/schema";
+import { agents, agentUpdateCommands, auditLogs, facilities, systemSettings, users } from "@/lib/db/schema";
 import { newId } from "@/lib/ids";
 import { parseCapabilities } from "@/lib/shared/agent-build";
 import {
@@ -100,6 +99,8 @@ export interface AgentUpdateReport {
 
 const SAFE_TEXT = (v: unknown, max: number) =>
   typeof v === "string" ? v.replace(/[\r\n\t]+/g, " ").slice(0, max) : null;
+
+const ROLLOUT_GATE = "agent_update_rollout_gate";
 
 /** The release an operator's click pins to. Fresh, never cached: what they approve is what installs. */
 async function currentTarget() {
@@ -308,7 +309,7 @@ async function expireStaleCommands(open: Array<typeof agentUpdateCommands.$infer
  * An already-delivered, still-active command is handed back again every time
  * - the Agent deduplicates by id, and repeating it is what makes a lost
  * response harmless. A REQUESTED command is promoted to DELIVERED only if a
- * rollout slot is free, decided by one conditional UPDATE so concurrent
+ * rollout slot is free, reserved under a common transaction lock so concurrent
  * heartbeats cannot both win the last slot. An Agent that cannot act on
  * commands is never handed one.
  */
@@ -336,27 +337,32 @@ export async function deliverUpdateCommand(input: {
     .sort((a, b) => a.requestedAt.getTime() - b.requestedAt.getTime())[0];
   if (!pending) return null;
 
-  const staleCutoff = new Date(now.getTime() - ROLLOUT_SLOT_STALE_MINUTES * 60_000);
-  const activeList = ROLLOUT_ACTIVE_STATES.map((s) => `'${s}'`).join(",");
-  // The slot count and the promotion are one statement. A derived table is
-  // required because MySQL will not read the table being updated directly.
-  const result = await db.execute(sql`
-    UPDATE agent_update_commands
-    SET status = 'DELIVERED', status_changed_at = ${now}, delivered_at = ${now}
-    WHERE id = ${pending.id}
-      AND status = 'REQUESTED'
-      AND (
-        SELECT COUNT(*) FROM (
-          SELECT 1 FROM agent_update_commands
-          WHERE status IN (${sql.raw(activeList)})
-            AND status_changed_at > ${staleCutoff}
-        ) AS active_rollout
-      ) < ${MAX_ACTIVE_ROLLOUT}
-  `);
-  const affected = Number((result as unknown as [{ affectedRows?: number }])[0]?.affectedRows ?? 0);
-  if (affected !== 1) return null; // no slot free yet; the row stays REQUESTED and is offered next time
+  const promoted = await db.transaction(async (tx) => {
+    const lockGate = () => tx.select({ key: systemSettings.settingKey }).from(systemSettings)
+      .where(eq(systemSettings.settingKey, ROLLOUT_GATE)).limit(1).for("update");
+    if (!(await lockGate()).length) {
+      await tx.insert(systemSettings).values({ settingKey: ROLLOUT_GATE, value: true })
+        .onDuplicateKeyUpdate({ set: { settingKey: sql`${systemSettings.settingKey}` } });
+      await lockGate();
+    }
 
-  return toDelivered({ ...pending, status: "DELIVERED" });
+    const claimedAt = new Date();
+    const staleCutoff = new Date(claimedAt.getTime() - ROLLOUT_SLOT_STALE_MINUTES * 60_000);
+    // A nonlocking read under READ COMMITTED sees earlier reservations after
+    // acquiring the gate, without locking the status-index gaps being updated.
+    const occupied = await tx.select({ id: agentUpdateCommands.id }).from(agentUpdateCommands)
+      .where(and(inArray(agentUpdateCommands.status, [...ROLLOUT_ACTIVE_STATES]),
+        gt(agentUpdateCommands.statusChangedAt, staleCutoff))).limit(MAX_ACTIVE_ROLLOUT);
+    if (occupied.length >= MAX_ACTIVE_ROLLOUT) return false;
+
+    const [result] = await tx.update(agentUpdateCommands)
+      .set({ status: "DELIVERED", statusChangedAt: claimedAt, deliveredAt: claimedAt })
+      .where(and(eq(agentUpdateCommands.id, pending.id), eq(agentUpdateCommands.agentId, input.agentId),
+        eq(agentUpdateCommands.status, "REQUESTED")));
+    return result.affectedRows === 1;
+  }, { isolationLevel: "read committed" });
+
+  return promoted ? toDelivered({ ...pending, status: "DELIVERED" }) : null;
 }
 
 /** Every non-terminal row for one Agent - the single read a heartbeat needs. */

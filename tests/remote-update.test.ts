@@ -328,6 +328,9 @@ describe("C. a selection of many", () => {
   it("hands out at most two at a time, and the rest as slots free up", async () => {
     requireDatabase();
     const ids = Array.from({ length: 6 }, (_, i) => `bulk-${i + 1}`);
+    // Exercise concurrent lazy creation in the disposable schema as well as
+    // contention on an existing gate in the second wave below.
+    await c.query("DELETE FROM system_settings WHERE setting_key='agent_update_rollout_gate'");
     const first = await Promise.all(ids.map((id) => heartbeat(id)));
     const delivered = first.filter(Boolean).length;
     // Six machines heartbeat together; two get the command, four are told
@@ -337,6 +340,10 @@ describe("C. a selection of many", () => {
       "SELECT COUNT(*) n FROM agent_update_commands WHERE agent_id LIKE 'bulk-%' AND status='DELIVERED'",
     );
     expect(Number(active.n)).toBe(2);
+    const [[gate]] = await c.query<mysql.RowDataPacket[]>(
+      "SELECT COUNT(*) n FROM system_settings WHERE setting_key='agent_update_rollout_gate'",
+    );
+    expect(Number(gate.n)).toBe(1);
 
     // One of the two finishes; one more slot opens; exactly one more is handed out.
     const winner = ids.find((_, i) => first[i])!;
