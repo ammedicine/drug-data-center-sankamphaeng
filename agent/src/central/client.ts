@@ -152,7 +152,7 @@ export class CentralClient {
     return parsed as never;
   }
 
-  heartbeat(body: HeartbeatRequest): Promise<{ ok: boolean; config: AgentConfigResponse }> {
+  heartbeat(body: HeartbeatRequest): Promise<{ ok: boolean; config: AgentConfigResponse; serverTime: string }> {
     return this.request("POST", "/api/agent/heartbeat", body);
   }
 

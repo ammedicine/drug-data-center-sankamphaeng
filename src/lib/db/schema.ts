@@ -22,6 +22,7 @@ import {
   index,
   int,
   json,
+  mediumtext,
   mysqlEnum,
   mysqlTable,
   primaryKey,
@@ -671,6 +672,16 @@ export const auditLogs = mysqlTable(
     actionIdx: index("audit_logs_action_idx").on(t.action, t.createdAt),
   }),
 );
+
+export const agentDiagnosticsRequests = mysqlTable("agent_diagnostics_requests", {
+  agentId: id("agent_id").primaryKey().references(() => agents.id, { onDelete: "cascade" }),
+  requestId: char("request_id", { length: 32 }).notNull(),
+  requestedBy: id("requested_by").notNull(),
+  lineLimit: int("line_limit").notNull(),
+  expiresAt: timestamp("expires_at", { fsp: 3 }).notNull(),
+  responseStatus: varchar("response_status", { length: 12 }),
+  encryptedEntries: mediumtext("encrypted_entries"),
+});
 
 export const systemSettings = mysqlTable("system_settings", {
   settingKey: varchar("setting_key", { length: 80 }).primaryKey(),

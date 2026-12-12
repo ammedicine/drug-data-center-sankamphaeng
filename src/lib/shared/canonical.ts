@@ -199,6 +199,7 @@ export interface SchemaReport {
 }
 
 export interface HeartbeatRequest {
+  diagnostics?: import("./agent-diagnostics").DiagnosticsReport;
   agentVersion: string;
   /** short source commit, so the centre can tell builds apart */
   buildId?: string | null;
@@ -258,6 +259,7 @@ export interface HeartbeatRequest {
 }
 
 export interface AgentConfigResponse {
+  diagnosticsCommand?: import("./agent-diagnostics").DiagnosticsCommand | null;
   facilityId: string;
   facilityCode: string;
   facilityName: string;

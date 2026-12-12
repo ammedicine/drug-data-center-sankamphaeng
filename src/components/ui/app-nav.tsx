@@ -17,6 +17,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { BrandMark } from "./brand-mark";
 
 export interface NavItem {
   href: string;
@@ -113,9 +114,7 @@ function NavLinks({
 function Identity() {
   return (
     <div className="flex items-center gap-2.5 border-b border-shell-line px-4 py-3.5">
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-[6px] bg-brand text-[13px] font-semibold text-white">
-        ยา
-      </span>
+      <BrandMark size={32} />
       <span className="min-w-0">
         <span className="block truncate text-[13.5px] font-semibold text-white">
           ศูนย์ข้อมูลการใช้ยา
@@ -212,9 +211,7 @@ export function AppNav({
         >
           <Menu aria-hidden className="size-5" />
         </button>
-        <span className="flex size-7 shrink-0 items-center justify-center rounded-[6px] bg-brand text-xs font-semibold text-white">
-          ยา
-        </span>
+        <BrandMark size={28} />
         <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-white">
           ศูนย์ข้อมูลการใช้ยา
         </span>

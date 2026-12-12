@@ -509,6 +509,29 @@ def system_status(
     return cards
 
 
+def tray_status(
+    status: dict[str, Any],
+    cards: list[StatusItem],
+    worker_running: bool,
+    worker_error: str | None,
+    sync_active: bool,
+) -> str:
+    tones = {card.key: card.tone for card in cards}
+    if worker_error and not worker_running:
+        return "ERROR"
+    if not worker_running:
+        return "OFFLINE"
+    if status.get("centralState") in {"AUTH_ERROR", "CREDENTIAL_REVOKED", "CLOCK_SKEW"}:
+        return "ERROR"
+    if tones.get("central") != "ok":
+        return "OFFLINE"
+    if "control" in tones:
+        return "PAUSED"
+    if status.get("syncPhase") == "ERROR" or tones.get("jhcis") == "danger":
+        return "ERROR"
+    return "SYNCING" if sync_active else "ONLINE"
+
+
 def sync_view(status: dict[str, Any], now: datetime | None = None) -> SyncView:
     """
     The current-sync card.

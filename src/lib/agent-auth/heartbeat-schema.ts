@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { diagnosticsReportSchema } from "./diagnostics-schema";
 
 import { globalSyncStartDateIsoDateSchema } from "@/lib/services/global-sync-policy";
 
@@ -28,6 +29,7 @@ export function phaseEQueueTelemetryUpdate(
 }
 
 export const heartbeatSchema = z.object({
+  diagnostics: diagnosticsReportSchema.optional().catch(undefined),
   agentVersion: z.string().max(40),
   hostname: z.string().max(120),
   installationId: z.string().max(64),

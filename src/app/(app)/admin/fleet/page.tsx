@@ -10,6 +10,7 @@ import { latestUpdateCommands } from "@/lib/services/update-commands";
 import { toThaiDate } from "@/lib/shared/sync-control";
 import { TERMINAL_UPDATE_STATES } from "@/lib/shared/update-command";
 import { isNewerVersion } from "@/lib/shared/version";
+import { agentDiagnosticsEnabled, supportsDiagnostics } from "@/lib/services/agent-diagnostics";
 
 import { FleetControls, type FleetRowView } from "./fleet-controls";
 import { GlobalSyncStartDatePanel } from "./global-sync-start-date-panel";
@@ -88,6 +89,7 @@ export default async function FleetPage() {
     } : null,
     backfillRequestEligible: r.historicalBackfill.requestEligible,
     supportsRemoteUpdate: r.capabilities.remoteUpdate,
+    supportsDiagnostics: supportsDiagnostics(r.version, r.capabilities),
     latestVersion,
     updateAvailable: latestVersion ? isNewerVersion(latestVersion, r.version) : false,
     command: (() => {
@@ -196,7 +198,7 @@ export default async function FleetPage() {
       </Section>
 
       <Section title="Agent ทุกเครื่อง" description="หนึ่งแถวต่อหนึ่ง Agent - หนึ่งสถานบริการอาจมีมากกว่าหนึ่งเครื่อง">
-        <FleetControls rows={view} />
+        <FleetControls rows={view} diagnosticsEnabled={agentDiagnosticsEnabled()} />
       </Section>
 
       <Section

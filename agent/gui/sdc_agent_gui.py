@@ -26,9 +26,15 @@ import webbrowser
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tkinter import TclError
 from typing import Any, Callable
 
 import customtkinter as ctk
+
+try:
+    from PIL import Image, ImageDraw
+except ImportError:  # pragma: no cover - optional on a source checkout
+    Image = ImageDraw = None
 
 # Design tokens and the pure status-to-screen mapping.
 #
@@ -41,9 +47,8 @@ import theme  # noqa: E402
 
 try:  # tray icon is optional so the app still opens on a machine without it
     import pystray
-    from PIL import Image, ImageDraw
 
-    TRAY_AVAILABLE = True
+    TRAY_AVAILABLE = Image is not None
 except Exception:  # pragma: no cover - depends on the target machine
     TRAY_AVAILABLE = False
 
@@ -61,6 +66,54 @@ OK = "#157f4b"
 WARN = "#97650a"
 DANGER = "#b3261e"
 MUTED = "#5b6b7c"
+
+BRANDING_DIR = Path(__file__).resolve().parent / "branding"
+TRAY_STATES = {
+    "ONLINE": ("#157f4b", "ออนไลน์"),
+    "OFFLINE": ("#526271", "ออฟไลน์"),
+    "SYNCING": ("#1756aa", "กำลังซิงก์"),
+    "PAUSED": ("#97650a", "หยุดการซิงก์"),
+    "ERROR": ("#b3261e", "มีข้อผิดพลาด"),
+}
+
+
+def brand_mark():
+    if Image is None:
+        return None
+    try:
+        with Image.open(BRANDING_DIR / "sdc-agent-tray.png") as source:
+            return source.convert("RGBA")
+    except OSError:
+        return None
+
+
+def tray_image(state: str):
+    image = brand_mark()
+    if image is None:
+        image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.ellipse((7, 7, 47, 47), fill=BRAND)
+        draw.ellipse((17, 17, 37, 37), fill="white")
+        draw.ellipse((22, 22, 32, 32), fill=BRAND)
+    # Keep the approved transparent mark. Add a small, high-contrast
+    # indicator in the corner with both a color and a distinct glyph.
+    color, _ = TRAY_STATES[state]
+    draw = ImageDraw.Draw(image)
+    draw.ellipse((35, 35, 62, 62), fill=color, outline="white", width=2)
+    if state == "ONLINE":
+        draw.line([(41, 49), (46, 54), (56, 43)], fill="white", width=4)
+    elif state == "OFFLINE":
+        draw.line((42, 49, 55, 49), fill="white", width=4)
+    elif state == "SYNCING":
+        draw.arc((41, 41, 56, 56), 40, 310, fill="white", width=3)
+        draw.polygon([(52, 41), (57, 43), (56, 48)], fill="white")
+    elif state == "PAUSED":
+        draw.rectangle((43, 43, 46, 54), fill="white")
+        draw.rectangle((51, 43, 54, 54), fill="white")
+    else:
+        draw.line((44, 43, 54, 54), fill="white", width=3)
+        draw.line((54, 43, 44, 54), fill="white", width=3)
+    return image
 
 
 # --------------------------------------------------------------------------- paths
@@ -657,6 +710,7 @@ class AgentApp(ctk.CTk):
         self.bridge = AgentBridge()
         self.messages: queue.Queue[tuple[str, str]] = queue.Queue()
         self.tray_icon = None
+        self.tray_state = "OFFLINE"
         self.busy = False
         self.app_version = "?"
         self.current_page = "overview"
@@ -665,6 +719,11 @@ class AgentApp(ctk.CTk):
         self._last_log = ""
 
         self.title(APP_NAME)
+        if os.name == "nt":
+            try:
+                self.iconbitmap(str(BRANDING_DIR / "sdc-agent.ico"))
+            except TclError:
+                pass
         self.geometry("{}x{}".format(*theme.WINDOW_DEFAULT))
         self.minsize(*theme.WINDOW_MIN)
         self.configure(fg_color=theme.CANVAS)
@@ -781,9 +840,13 @@ class AgentApp(ctk.CTk):
         header.pack_propagate(False)
         header.grid_columnconfigure(1, weight=1)
 
+        mark = brand_mark()
+        self.header_brand = ctk.CTkImage(mark, size=(28, 28)) if mark else None
         ctk.CTkLabel(
             header,
             text="ศูนย์ข้อมูลการใช้ยา อำเภอสันกำแพง",
+            image=self.header_brand,
+            compound="left",
             text_color="white",
             font=self._font("display", "bold"),
             anchor="w",
@@ -1723,12 +1786,13 @@ class AgentApp(ctk.CTk):
 
         # Every visible state comes from theme.py, so what the screen says and
         # what the tests assert cannot drift apart.
-        render_status_items(
-            self.status_cards,
-            theme.system_status(status, credential, self.bridge.background_running(), self.worker_error),
-        )
+        worker_running = self.bridge.background_running()
+        now = datetime.now(timezone.utc)
+        cards = theme.system_status(status, credential, worker_running, self.worker_error, now)
+        render_status_items(self.status_cards, cards)
 
         view = theme.sync_view(status)
+        self._set_tray_state(theme.tray_status(status, cards, worker_running, self.worker_error, view.active))
         if not self.busy:
             self.sync_headline.configure(
                 text=view.headline[:140], text_color=theme.TONE_COLOURS[view.tone]
@@ -1794,7 +1858,6 @@ class AgentApp(ctk.CTk):
 
         # Both of these are pure view-models in theme.py, so the smoke test
         # covers every state without a window.
-        now = datetime.now(timezone.utc)
         clock_item = theme.clock_status(status, now)
         update_item = theme.update_status(status, self.app_version, now)
         self.upkeep_labels["clock"].configure(
@@ -1822,12 +1885,16 @@ class AgentApp(ctk.CTk):
             self._render_log()
 
     # -- tray ------------------------------------------------------------------
-    def _tray_image(self):  # pragma: no cover - visual only
-        image = Image.new("RGB", (64, 64), BRAND)
-        draw = ImageDraw.Draw(image)
-        draw.ellipse((16, 16, 48, 48), fill="white")
-        draw.ellipse((26, 26, 38, 38), fill=BRAND)
-        return image
+    def _tray_title(self) -> str:
+        return f"{APP_NAME}\nเวอร์ชัน {self.app_version} · {TRAY_STATES[self.tray_state][1]}"
+
+    def _set_tray_state(self, state: str) -> None:
+        if state == self.tray_state:
+            return
+        self.tray_state = state
+        if self.tray_icon is not None:
+            self.tray_icon.icon = tray_image(state)
+            self.tray_icon.title = self._tray_title()
 
     def _start_tray(self) -> None:  # pragma: no cover - visual only
         menu = pystray.Menu(
@@ -1841,8 +1908,7 @@ class AgentApp(ctk.CTk):
         )
         # Hovering the tray icon is the quickest way to check the version when
         # the window is closed, which is how it normally runs.
-        tooltip = "\n".join([APP_NAME, f"เวอร์ชัน {self.app_version}"])
-        self.tray_icon = pystray.Icon(APP_ID, self._tray_image(), tooltip, menu)
+        self.tray_icon = pystray.Icon(APP_ID, tray_image(self.tray_state), self._tray_title(), menu)
         threading.Thread(target=self.tray_icon.run, daemon=True).start()
 
     def _show_window(self) -> None:
@@ -1871,7 +1937,7 @@ class AgentApp(ctk.CTk):
         self.version_label.configure(text=label)
         self.title(f"{APP_NAME} - {label}")
         if self.tray_icon is not None:
-            self.tray_icon.title = "\n".join([APP_NAME, label])
+            self.tray_icon.title = self._tray_title()
 
     def _on_close(self) -> None:
         if self.tray_var.get() and TRAY_AVAILABLE:

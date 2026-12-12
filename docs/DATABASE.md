@@ -129,3 +129,39 @@ counter/reject ซ้ำ ตารางนี้ไม่แก้ `drug_usage`
 Production apply additive migrations 0012, 0013 และ 0014 ตามลำดับ การมี schema เหล่านี้ไม่เท่ากับ
 การ activate Global Sync Start Date ตอนตรวจรอบเดิม active revision เป็น `0` และไม่มี historical
 backfill ให้ใช้ [Production closeout](DEPLOYMENT.md#production-closeout-2026-12-11) สำหรับค่าที่ตรวจล่าสุด
+## Temporary Agent diagnostics (v1.1.23 Phase 1)
+
+Migration `0018_agent_diagnostics` adds a Central-only request table with
+one row per Agent. It stores the requesting user, line limit, opaque
+request ID, expiry and optional AES-256-GCM encrypted sanitized result.
+The encryption key is derived from the server-side authentication secret
+and bound to the Agent and request. The raw log is never persisted to
+Central. Audit records retain request metadata only. No usage, JHCIS,
+sync, enrollment or update table is changed by this migration.
+
+Only the original requesting SUPER_ADMIN can retrieve a result, and the
+API stops serving expired results immediately after three minutes. The
+browser clears its copy at that deadline or on dialog close. TiDB TTL
+automatically removes expired encrypted rows in background jobs, which may
+run later than the access deadline. Local MySQL ignores the TiDB-specific
+TTL clause. The application removes that Agent's expired row when a new
+request is issued or when its previous owner looks up the expired request.
+Discard the isolated MySQL schema after preview testing.
+
+Leave `AGENT_DIAGNOSTICS_ENABLED` off until migration 0018 is applied and
+TTL is confirmed on the intended TiDB deployment. Physical TiDB cleanup
+requires a TTL-enabled cluster and was not exercised by the Local MySQL
+test. [TiDB TTL documentation](https://docs.pingcap.com/tidb/stable/time-to-live/)
+
+Storage is bounded to one encrypted result per supported Agent plus the
+metadata audit for each request. The response ceiling is 256 KiB and the
+fixed projection permits at most 500 short entries. The normal heartbeat
+adds one indexed request lookup only when the feature is enabled and the
+client advertises support. Operators poll only while waiting in the
+dialog.
+
+In the isolated Phase 1 preview, a signed heartbeat returned a
+500-line synthetic snapshot. Its encrypted row payload occupied
+53,184 bytes. The focused Local suite passed 53 tests, including
+authorization, redaction, matching requests, duplicate delivery,
+expiration and heartbeat compatibility.

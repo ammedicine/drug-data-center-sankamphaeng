@@ -78,3 +78,20 @@ normal-sync recovery manifest/receipts, historical backfill context, updater แ
 2. กรอก **รหัสลงทะเบียน** ที่ได้จากผู้ดูแลส่วนกลาง แล้วกดลงทะเบียน
 3. ตั้งตารางการซิงก์ (ทุก N นาที หรือเวลาที่กำหนด เช่น 08:00, 16:30)
 4. เปิด "เปิดโปรแกรมอัตโนมัติเมื่อเริ่มเครื่อง" ไว้ โปรแกรมจะย่อลงถาดระบบและทำงานเอง
+## SDC Agent branding (v1.1.23 Phase 2)
+
+`agent/gui/branding/sdc-agent.ico` and `sdc-agent-tray.png` are byte-for-byte
+copies from the owner-approved asset set. The desktop ICO provides 16, 20,
+24, 32, 48, 64, 128 and 256 px frames. PyInstaller embeds the Windows icon
+and the two GUI resources directly in `SDCAgent.exe`; the existing component
+manifest therefore covers both under the GUI component's hash. Inno Setup
+uses the same ICO for the installer and points Desktop and Start Menu
+shortcuts to the EXE icon. No separate runtime branding directory needs
+to be created on an installed machine.
+
+Run `python agent/gui/branding_test.py` with the GUI dependencies to
+check ICO frames and transparency, the tray glyphs and the status mapping.
+For visual review, compare the five tray states at 16, 20 and 24 pixels
+against light and dark taskbars. Local preview sizes approximate 100%,
+125% and 150% DPI. Native scaling and an actual installer upgrade remain
+review steps for an isolated Windows test machine.

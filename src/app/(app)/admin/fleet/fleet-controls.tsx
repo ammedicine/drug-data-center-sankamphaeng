@@ -16,6 +16,7 @@ import {
   type ActionState,
 } from "../actions";
 import { deriveUpdateStatus } from "@/lib/shared/fleet-update-status";
+import { AgentDiagnosticsDialog } from "./agent-diagnostics-dialog";
 
 /**
  * One row per agentId, never per facility.
@@ -70,6 +71,7 @@ export interface FleetRowView {
 
   /* ------------------------------------------------------ software update */
   supportsRemoteUpdate: boolean;
+  supportsDiagnostics: boolean;
   latestVersion: string | null;
   updateAvailable: boolean;
   /** the newest command row for this agent, or null */
@@ -146,7 +148,7 @@ function Submit({ label, variant = "secondary", disabled = false }: { label: str
   );
 }
 
-export function FleetControls({ rows }: { rows: FleetRowView[] }) {
+export function FleetControls({ rows, diagnosticsEnabled }: { rows: FleetRowView[]; diagnosticsEnabled: boolean }) {
   const [pauseState, pause] = useActionState(pauseAgentSyncAction, {} as ActionState);
   const [resumeState, resume] = useActionState(resumeAgentSyncAction, {} as ActionState);
   const [updateState, requestUpdate] = useActionState(requestAgentUpdateAction, {} as ActionState);
@@ -561,6 +563,12 @@ export function FleetControls({ rows }: { rows: FleetRowView[] }) {
                   ) : null}
                 </td>
                 <td className="p-2">
+                  {diagnosticsEnabled && (
+                    <div className="mb-2">
+                      <AgentDiagnosticsDialog agentId={r.agentId} label={`${r.facilityCode} · ${r.agentName}`}
+                        supported={r.supportsDiagnostics} offline={r.status === "OFFLINE"} />
+                    </div>
+                  )}
                   {r.desiredSyncState === "RUNNING" ? (
                     <form action={pause} className="flex flex-col gap-1">
                       <input type="hidden" name="agentId" value={r.agentId} />

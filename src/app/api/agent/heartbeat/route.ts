@@ -23,6 +23,7 @@ import {
 import { parseBuildId, parseCapabilities } from "@/lib/shared/agent-build";
 import { globalSyncBackfillService } from "@/lib/services/global-sync-backfill";
 import { verifyHeartbeatConfig, verifyHeartbeatUpdate } from "@/lib/services/verify-requests";
+import { agentDiagnosticsEnabled, receiveDiagnosticsHeartbeat } from "@/lib/services/agent-diagnostics";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -183,6 +184,16 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
     verifyPending = current?.pending;
   }
 
+  const diagnosticsCommand = agentDiagnosticsEnabled() && capabilities.remoteDiagnostics
+    ? await receiveDiagnosticsHeartbeat({
+        agentId: agent.agentId, version: body.agentVersion, capabilities: body.capabilities,
+        report: body.diagnostics, now: new Date(),
+      }).catch(() => {
+        console.warn("[agent-diagnostics] heartbeat operation unavailable");
+        return undefined;
+      })
+    : undefined;
+
   return NextResponse.json({
     ok: true,
     serverTime: now.toISOString(),
@@ -213,6 +224,7 @@ export const POST = withAgent(heartbeatSchema, async ({ agent, body }) => {
       // A remote update, if one is owed and a rollout slot was free. Null is
       // the ordinary answer. Older agents never read this key.
       updateCommand,
+      ...(diagnosticsCommand !== undefined ? { diagnosticsCommand } : {}),
     },
   });
 });

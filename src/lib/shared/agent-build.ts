@@ -47,6 +47,7 @@ export interface AgentCapabilities {
   remoteUpdate: boolean;
   /** Acknowledges the exact successful Central Verify request. */
   verifyRequestAck?: boolean;
+  remoteDiagnostics?: boolean;
 }
 
 export const NO_CAPABILITIES: AgentCapabilities = {
@@ -60,6 +61,7 @@ export const NO_CAPABILITIES: AgentCapabilities = {
   boundedWorkerLog: false,
   remoteUpdate: false,
   verifyRequestAck: false,
+  remoteDiagnostics: false,
 };
 
 /**
@@ -84,6 +86,7 @@ export function parseCapabilities(raw: unknown): AgentCapabilities {
     boundedWorkerLog: flag("boundedWorkerLog"),
     remoteUpdate: flag("remoteUpdate"),
     verifyRequestAck: flag("verifyRequestAck"),
+    remoteDiagnostics: flag("remoteDiagnostics"),
   };
 }
 

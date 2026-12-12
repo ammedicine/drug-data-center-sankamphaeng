@@ -396,3 +396,32 @@ failed and quarantine queues. Restoring the local `SDCAgentAutoUpdate`
 and `SDCAgentTimeSync` scheduled tasks requires Windows administrator
 access. The closeout could not confirm both tasks enabled, and
 `SDCAgentAutoUpdate` was still disabled at the last check.
+
+#### v1.1.23 Phase 3 checkpoint (2026-12-13, NO-GO)
+
+- The TiDB Cloud preflight confirmed the migration journal still ended at
+  0017. A uniquely named synthetic table accepted the 0018 table DDL with
+  TTL enabled and a 15-minute job interval. A scheduled TTL run removed
+  the expired 58,708-byte encrypted fixture while retaining the unexpired
+  row without any application or manual deletion of the expired row.
+  The foreign-key DDL also succeeded on the emptied fixture. The test
+  table was dropped and its absence was verified. The real migration was
+  held. Previous Local MySQL authorization and redaction evidence was
+  reused.
+- For-dev was identified and both installed executables were isolated by
+  active outbound blocks. The candidate installer reached v1.1.23 and
+  registered both Agent tasks. The installer retained the previous Start
+  Menu group and created the expected Start Menu and Desktop shortcuts.
+  The verification script had assumed the new group name and aborted
+  before the installed GUI and Tray visual checks. In a retry, identify
+  the shortcut by its exact target and validate its icon in the existing
+  group.
+- The published v1.1.22 installer was used for rollback. A task security
+  descriptor restore returned an argument error, so an additional
+  elevated recovery restored the parked ProgramData and installed
+  configuration byte-for-byte and verified the original Firewall state.
+  For-dev is stopped on v1.1.22 with both Agent tasks disabled. The exact
+  original task XML and ACL were not fully reverified.
+- No JHCIS access, commit, push, production migration, deployment or
+  v1.1.23 publication occurred. v1.1.22 remained Latest. The next gate
+  is completion of the isolated Windows check before any release steps.

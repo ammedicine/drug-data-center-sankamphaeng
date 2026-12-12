@@ -6,6 +6,7 @@
  * network outage or a crash only delays delivery - it never loses data.
  */
 import { syncUploadPayloadSha256, type AgentConfigResponse, type DrugUsageRecord, type HistoricalBackfillContext } from "@shared/canonical";
+import { DiagnosticsHeartbeat } from "./diagnostics";
 import { classifyCentralFailure } from "@shared/agent-status";
 import {
   applySyncStartFloor,
@@ -313,6 +314,7 @@ function percentile(values: number[], p: number): number {
  * how a SUCCESS written by the new build reaches the centre.
  */
 let lastUpdateReportSent: string | null = null;
+const diagnostics = new DiagnosticsHeartbeat();
 
 export class SyncRunner {
   /**
@@ -1482,7 +1484,9 @@ export class SyncRunner {
       }
     }
     try {
+      const diagnosticReport = diagnostics.pending(this.credential.agentId);
       response = await this.client.heartbeat({
+      ...(diagnosticReport ? { diagnostics: diagnosticReport } : {}),
       agentVersion: AGENT_VERSION,
       // The machine's own name. This used to send installationId, so every
       // screen showed a generated id where an operator expected to see which
@@ -1533,6 +1537,8 @@ export class SyncRunner {
         return { update: report };
       })(),
       });
+      diagnostics.receive(response.config.diagnosticsCommand, response.serverTime, dataDir(),
+        this.credential.agentId, diagnosticReport?.requestId);
     } catch (error) {
       // The attempt stands; the acknowledgement does not. Nothing after this
       // will describe the link as connected.

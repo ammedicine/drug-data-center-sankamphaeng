@@ -229,3 +229,21 @@ Historical backfill จะใช้ `MANUAL_RANGE`/reconciliation ที่ม�
 และเปิดได้เมื่อ Agent รายงานทั้ง `remoteSyncStartDate` และ `idempotentUploadChunk` เท่านั้น
 คำสั่งส่งกลับผ่าน heartbeat เดิมและ pause exception ใช้ได้เฉพาะ request/batch ที่ตรงกันเท่านั้น
 forward-date operation ไม่ต้องรอ capability หลัง
+## Fleet remote diagnostics (v1.1.23 Phase 1)
+
+`POST /api/admin/agent-diagnostics` requires a valid SUPER_ADMIN session
+and same-origin JSON containing the exact Agent ID and a line limit of
+100, 300 or 500. It starts one short-lived request per Agent.
+`GET /api/admin/agent-diagnostics` reads the request using the Agent ID
+and request ID under the same requesting SUPER_ADMIN identity.
+Responses are private and non-cacheable.
+
+When enabled, an authenticated capable Agent may receive the optional
+`config.diagnosticsCommand` on its existing heartbeat. The command only
+contains a request ID, line limit and deadline. The optional
+`diagnostics` heartbeat field returns that request ID with a sanitized
+snapshot or an unavailable status. Central validates the bounded event
+format and the exact Agent, request and expiration. Duplicate results
+cannot overwrite an accepted result. Older Agents continue as before.
+See [Agent Diagnostics](AGENT.md#remote-diagnostics-in-fleet-v1123-phase-1)
+and [storage and expiry](DATABASE.md#temporary-agent-diagnostics-v1123-phase-1).

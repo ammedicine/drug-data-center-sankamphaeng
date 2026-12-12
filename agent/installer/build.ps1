@@ -165,6 +165,12 @@ Invoke-Native {
 } "pip install"
 
 $customtkinterPath = & $VenvPython -c "import customtkinter, os; print(os.path.dirname(customtkinter.__file__))"
+$BrandDir = Join-Path $AgentRoot "gui\branding"
+$AppIcon = Join-Path $BrandDir "sdc-agent.ico"
+$TrayMark = Join-Path $BrandDir "sdc-agent-tray.png"
+foreach ($asset in @($AppIcon, $TrayMark)) {
+  if (-not (Test-Path -LiteralPath $asset -PathType Leaf)) { throw "Missing branding asset: $asset" }
+}
 
 # Windows version resource. Without one, Properties -> Details on SDCAgent.exe
 # is blank and nothing outside the program can tell which build a machine is
@@ -205,10 +211,13 @@ Invoke-Native {
     --noconfirm --clean --windowed --onefile `
     --name SDCAgent `
     --version-file $versionFile `
+    --icon $AppIcon `
     --distpath (Join-Path $BuildDir "gui") `
     --workpath (Join-Path $BuildDir "pyinstaller") `
     --specpath (Join-Path $BuildDir "pyinstaller") `
     --add-data "$customtkinterPath;customtkinter" `
+    --add-data "$AppIcon;branding" `
+    --add-data "$TrayMark;branding" `
     --paths (Join-Path $AgentRoot "gui") `
     --hidden-import theme `
     (Join-Path $AgentRoot "gui\sdc_agent_gui.py")

@@ -178,3 +178,40 @@ v1.1.21 คงวิธีติดตั้งทับและ remote update 
 reference เมื่อ Central มี migration 0017 แล้ว และใช้ [กติกา supersession](SYNC.md#purge--sync-recovery-v1121)
 กับ Tray/CLI manual ด้วย การอัปเกรดต้องเก็บ `%ProgramData%\SDCAgent` และ Scheduled Tasks
 ไว้ ตรวจ version/build, heartbeat, queue, recovery และ watermark ก่อนอนุญาตให้ซิงก์เครื่องถัดไป
+# Remote Diagnostics in Fleet (v1.1.23 Phase 1)
+
+Fleet can request the latest 100, 300 or 500 lines from a selected Agent
+that advertises Remote Diagnostics. The Agent receives the request in its
+normal authenticated heartbeat and returns a sanitized snapshot in a later
+heartbeat. Diagnostics can work while sync is paused. No new timer, JHCIS
+query, sync action or update command is needed. Agents v1.1.21 and v1.1.22
+continue to use their existing heartbeat contract and are shown as
+unsupported.
+
+Only daily structured files named `logs/agent-YYYY-MM-DD.log` inside the
+configured Agent data directory are eligible. The reader scans at most
+2 MiB of recent file content, so it may return fewer lines on an empty or
+unusually large log. The snapshot contains the timestamp, severity and a
+fixed event identifier. Every free-text message outside the exact approved
+event list is replaced with a placeholder. Metadata, multiline stack
+traces, GUI logs and worker stdout do not leave the Agent. The Agent never
+accepts paths, arguments or commands from this feature.
+
+The snapshot can be reacquired after a restart if the same command is
+still pending. Central accepts only the first result for the requested
+Agent and request ID. An offline Agent can respond if it reconnects before
+the three-minute deadline. See [Central storage and expiry](DATABASE.md#temporary-agent-diagnostics-v1123-phase-1).
+
+## SDC Agent branding (v1.1.23 Phase 2)
+
+The Windows application and installer use the approved multi-resolution
+SDC Agent icon. Desktop and Start Menu shortcuts use the icon embedded in
+`SDCAgent.exe`. The window title bar uses the same icon, and the header
+uses the approved transparent symbol. Central uses the corresponding
+symbol in the existing navigation and sign-in header, with an ICO favicon.
+
+The Windows notification area keeps its existing tooltip and menu actions.
+The symbol carries a distinct badge and Thai status label for online,
+offline, syncing, paused, or error, using the same evidence as the GUI.
+The Agent retains its existing AppId, installation and ProgramData paths,
+and scheduled task names. See [packaging and validation](../agent/installer/README.md#sdc-agent-branding-v1123-phase-2).

@@ -1,5 +1,6 @@
 import { Building2, DatabaseZap, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
+import { BrandMark } from "./brand-mark";
 
 /**
  * Shell for /login and /register.
@@ -44,9 +45,7 @@ export function AuthLayout({
       {/* context */}
       <section className="bg-shell px-6 py-8 lg:flex lg:flex-col lg:justify-between lg:px-12 lg:py-12">
         <div className="flex items-center gap-3">
-          <span className="flex size-9 shrink-0 items-center justify-center rounded-[6px] bg-brand text-sm font-semibold text-white">
-            ยา
-          </span>
+          <BrandMark size={36} />
           <span>
             <span className="block text-[15px] font-semibold text-white">ศูนย์ข้อมูลการใช้ยา</span>
             <span className="block text-xs text-shell-muted">อำเภอสันกำแพง จังหวัดเชียงใหม่</span>
