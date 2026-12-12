@@ -299,3 +299,100 @@ would adopt the null value at heartbeat. A subsequent scheduled catch-up
 would then use the initial collection range, which is outside the accepted
 ordinary canary window. Keep For-dev stopped until a bounded starting range
 can be established through the supported workflow and approved by the owner.
+
+#### v1.1.22 Production canary preflight, 2026-12-12 (NO-GO)
+
+The earlier null watermark is historical. The read-only Production check
+found matching For-dev local and Central watermarks of 2026-12-12. Central
+already recorded v1.1.22 build `a327772` for For-dev. The earlier incremental
+batch `SYNC-20261212-000040` covered 2026-12-05 through 2026-12-12 and completed
+with 207 accepted, zero rejected, and one completed receipt with the same
+totals. The sibling Agent remained on v1.1.21 and reported the same watermark.
+Both Agents had empty reported queues and no pending manual, Verify, update,
+or historical backfill request at the check.
+
+For-dev was stopped locally. Its desired Central state was PAUSED, while its
+last effective report was RUNNING. Clinical inactivity and current live-source
+identity were not independently verified. The Agent was left stopped and no
+fresh canary ran. Production Verify, concurrent clinical-load checks, and the
+rollout readiness check remain outstanding. Release v1.1.22 stayed published
+without Latest promotion. v1.1.21 remained Latest. The previously measured
+MyISAM catch-up contention still applies to rollout decisions.
+
+A follow-up read-only check verified that the configured non-loopback JHCIS
+endpoint returned PCUCODE 05957 on MySQL 5.6.45. Its `visit` and `visitdrug`
+tables use MyISAM. Over a 16-second observation the database exposed no other
+JHCIS sessions and no increase in write counters. Clinical operating hours
+still require confirmation before resuming For-dev. At the recheck neither
+Agent had sent a recent heartbeat or had an open Central batch. The sibling's
+displayed SYNCING value was its last report.
+
+After the owner confirmed the clinical stop window, For-dev sent a fresh
+authenticated v1.1.22 heartbeat and started a bounded incremental canary
+for 2026-12-05 through 2026-12-12. Batch `SYNC-20261212-000041` extracted
+213 rows with durable EOF at sequence 1. Central accepted all 213 rows
+with one completed receipt and zero rejections. The batch remained
+UPLOADING with no completion timestamp when the observation window ended.
+The worker was stopped and Central PAUSED was restored for For-dev only.
+The recovery manifest, local receipt, and existing watermark were retained.
+No clinical write was detected by the source counter guard during the run.
+Production Verify and the completed-batch load measurement did not run.
+
+Promotion remains NO-GO. v1.1.21 is still Latest. Fleet also showed the
+offline 05958 enrollment without a verified build or controlled-update
+capability. Verify its updater behavior before any Latest promotion that
+must preserve exact-Agent authorization and the two-slot limit. Keep 05954
+as the next facility candidate after the canary and readiness gates pass.
+
+#### v1.1.22 Production recovery, 2026-12-12 (completed, promotion held)
+
+The owner excluded the newly registered, non-operational 05958 from
+rollout acceptance and authorized live JHCIS schema and drug-master reads
+outside clinical hours. For-dev resumed the original batch using the
+installed v1.1.22 release. Recovery reused the original 213-row receipt
+and durable EOF. Central completed the same batch in about 65 seconds
+with one completion audit, one unchanged receipt, 213 distinct owned
+records, and zero rejections. The watermark remained 2026-12-12.
+Pending, failed and quarantine queues were empty. Local recovery metadata
+and the receipt were copied to local evidence before the Agent's normal
+completion cleanup.
+
+Bounded check-only Verify for 2026-12-05 through 2026-12-12 found 213
+eligible JHCIS records against 215 in Central. Central already held 215
+records in this window before recovery. The cause of the two-record
+surplus remains unverified. For-dev was stopped and Central PAUSED was
+restored. No surplus records were removed. v1.1.21 remained Latest
+because the Verify gate did not pass. No update command was sent to
+another Agent. The two-slot controlled-update limit remains in force.
+
+#### v1.1.22 exact-key closeout, 2026-12-12
+
+The read-only comparison for 05957 from 2026-12-05 through 2026-12-12
+found all 213 eligible JHCIS keys in Central, with matching service dates,
+no missing keys, and no duplicate keys. The two additional Central keys
+both date to 2026-12-11 and were last written by the `ห้องยา pod` Agent
+before the v1.1.22 release, in completed batches
+`WEB-01m9ht2t0b6ctsepe7rp2mnnhm` and `SYNC-20261211-000430`. Neither key was
+written by the For-dev canary. Both source visits remain, but the original
+visit-and-drug pairs no longer exist. The available evidence does not
+distinguish source deletion from a drug-code edit. Both Central records
+are retained under the non-deletion policy. The owner accepted this
+expected Verify finding for release closeout. Facility 05958 remains
+outside rollout scope.
+
+GitHub now marks v1.1.22 as Latest at the original release tag and commit
+`a327772cfb7f4f7a5f49b5e18441c0f6ffb51bdc`. The six published assets were
+left intact. Production Fleet displays For-dev as current and v1.1.22
+as available for 05954, 05957 ห้องยา pod and 05959. Those three Agents
+were offline at closeout. Keep the two-slot limit and exact-Agent update
+authorization. Check 05954 first when it returns, including its two
+reported failed queue items, before authorizing its update. Facility
+05958 remains excluded and received no command.
+
+For-dev on `DESKTOP-BVH8F8L` resumed normal operation with the installed
+v1.1.22 worker and tray. Central observed a fresh online heartbeat,
+desired and effective RUNNING, watermark 2026-12-12, and empty pending,
+failed and quarantine queues. Restoring the local `SDCAgentAutoUpdate`
+and `SDCAgentTimeSync` scheduled tasks requires Windows administrator
+access. The closeout could not confirm both tasks enabled, and
+`SDCAgentAutoUpdate` was still disabled at the last check.
