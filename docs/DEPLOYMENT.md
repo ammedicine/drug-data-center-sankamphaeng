@@ -425,3 +425,97 @@ access. The closeout could not confirm both tasks enabled, and
 - No JHCIS access, commit, push, production migration, deployment or
   v1.1.23 publication occurred. v1.1.22 remained Latest. The next gate
   is completion of the isolated Windows check before any release steps.
+
+#### v1.1.23 Production release checkpoint (2026-12-13)
+
+- The owner approved continuing with the existing TiDB Cloud TTL and
+  isolated installation evidence. Source commit
+  `f344fd4081b4fc146eb5e901bca1af94166e2015` is on `origin/main`.
+  Production migration 0018 was applied once. The prior migration
+  journal entries and hashes matched exactly before and after. The
+  diagnostics table was empty with TTL and its foreign key verified.
+- Vercel reported success for that source commit. The production alias
+  returned 200 for `/login` and `/api/time`. An anonymous diagnostics
+  request returned 401.
+- [v1.1.23](https://github.com/ammedicine/drug-data-center-sankamphaeng/releases/tag/v1.1.23)
+  was published from the clean commit without changing Latest. All six
+  GitHub asset digests matched the build. The published installer and
+  manifest were downloaded and hashed again. Installer SHA-256 is
+  `f95a2a9a4466d0b4aaf11f1fe21cdac242abfd864f97360d9b8b4ab26f4e60c8`.
+- The Production diagnostics feature flag remains pending. The Vercel
+  CLI session requires owner authorization and the dashboard displayed
+  an account-security prompt. The single UAC request for the published
+  installer was canceled before the upgrade script started. For-dev
+  remains stopped on v1.1.22 with both scheduled tasks disabled.
+  Production Remote Log Viewer delivery, redaction and request cleanup
+  are pending. v1.1.22 remains Latest and fleet rollout is on hold.
+
+#### v1.1.23 Production canary follow-up (2026-12-13)
+
+- After the Production release checkpoint, the owner authenticated to
+  the owning Vercel scope. We enabled `AGENT_DIAGNOSTICS_ENABLED` in
+  Production. One redeploy of the existing source revision
+  `f344fd4081b4fc146eb5e901bca1af94166e2015` picked up the setting.
+  The Production diagnostics endpoint returned 401 to an anonymous
+  request and used private, non-cacheable responses.
+- The published installer upgraded only For-dev 05957. The release
+  manifest and four installed immutable components matched their
+  SHA-256 digests. The Windows GUI, notification-area icon, Desktop and
+  Start Menu shortcuts were verified. Enrollment and installed
+  configuration were restored after isolated installation. The original
+  ProgramData, credentials, settings, watermark and recovery evidence
+  were preserved. Windows elevation was needed again to restore
+  `SDCAgentAutoUpdate` and `SDCAgentTimeSync` after the first session
+  ended during the GUI check. Both tasks were verified enabled with
+  their expected executable, arguments, principal and triggers.
+- A request from the Production Fleet page as SUPER_ADMIN returned
+  11 synthetic log lines from the published Agent. The viewer retained an
+  allowed operational message and masked both synthetic sensitive
+  markers. The temporary payload was encrypted in Central. The audit
+  entry recorded request metadata only. The canary worker used a
+  separate data directory with JHCIS unreachable, and its temporary copy
+  of the enrollment file was removed after the worker stopped.
+- The normal For-dev worker resumed from its original data directory
+  on v1.1.23 with a fresh Production heartbeat, zero pending, failed and
+  quarantined entries, and no active batch at the handoff check. No
+  manual Sync or Verify command was sent.
+- The owner authorized promotion while the existing canary TTL check
+  was pending. GitHub resolved v1.1.23 as Latest with all six
+  published assets intact. Production Fleet showed For-dev online on
+  the latest version and offered v1.1.23 to eligible older Agents.
+  05954 remained offline. No update command was sent to another
+  Agent. The two-slot controlled-update limit and 05958 exclusion
+  remain in effect.
+
+#### v1.1.24 release closeout (2026-12-13)
+
+- [Agent v1.1.24](https://github.com/ammedicine/drug-data-center-sankamphaeng/releases/tag/v1.1.24)
+  is Latest. The release tag points to
+  `763981f60f257d09b423a464493fd2af09c8d3c5`. GitHub returned the same
+  six asset IDs, sizes and SHA-256 digests before and after promotion.
+  The installer SHA-256 is
+  `4acb8e51e35a8aee4a7c3a92f22fedc3b12eb0e10ff0c5d5007eb04007ca965d`
+  and the manifest SHA-256 is
+  `1acc75f97fd50a0054ad17c80031ee6b785e8e44a01e6d760118c2b0d34d1ce2`.
+  Central's `/api/agent/update` returned v1.1.24, the expected installer
+  digest and update eligibility. Fleet uses the same server-side release
+  lookup. The authenticated Fleet page itself was not opened during closeout.
+- For-dev 05957 upgraded in place and all four installed component hashes
+  matched the release manifest. Desktop and Start Menu both target the
+  installed EXE and use the approved ICO at its content-versioned path,
+  with one shortcut per location and the startup shortcut preserved.
+  The owner manually accepted the compact GUI, navigation, both icons
+  and System Tray behavior.
+- The isolated v1.1.24 worker was alive when Central acknowledged its
+  heartbeat. It was stopped before its scheduled sync interval, with
+  JHCIS directed only to loopback. Enrollment, credentials, settings,
+  environment, queues, watermark and recovery files were restored
+  byte-for-byte. Both scheduled tasks were verified enabled after upgrade.
+  At closeout the installed version was still v1.1.24 and the normal
+  worker remained stopped, matching its state before the upgrade.
+- The design handoff remains in the local `UI-SDC-Agent-Design/` folder.
+  See [Agent usage](AGENT.md#compact-native-ui-and-windows-shortcuts-v1124)
+  and [Windows upgrade instructions](../agent/installer/README.md#v1124--compact-gui-and-refreshed-shortcuts).
+  No other facility received an update command. Further rollout remains
+  subject to authenticated authorization and the existing two-Agent
+  concurrency limit.

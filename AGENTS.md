@@ -113,8 +113,9 @@ an explicit one-Agent request and the approved idempotent chunk gate. The earlie
 (`active revision = 0`, no active date) is historical. Use [the deployment record](docs/DEPLOYMENT.md)
 for the latest verified policy and fleet state. Do not start the Global Sync Start Date controlled
 rollout Phase 4/4, change policy, resume the fleet, or create backfill work without explicit owner
-approval. Published `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20`,
-and `v1.1.21` releases/tags are immutable. `v1.1.17` remains a local/unpublished Dev build.
-`v1.1.21` is the current patch release and preserves the controlled-update and pre-update
-readiness/trust chain introduced in `v1.1.19`. Its successful one-Agent canary does not authorize
-the remaining fleet rollout.
+approval. All published releases and tags are immutable, including `v1.1.16`, `v1.1.18`,
+`v1.1.19`, `v1.1.20`, and `v1.1.21`. `v1.1.17` remains a local/unpublished Dev build.
+The v1.1.21 patch preserved the controlled-update and pre-update readiness/trust chain introduced
+in v1.1.19. Follow the [v1.1.24 release closeout](docs/DEPLOYMENT.md#v1124-release-closeout-2026-12-13)
+for the current Agent release and For-dev acceptance. Fleet rollout still requires separate owner
+approval and the existing authenticated update authorization.

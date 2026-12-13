@@ -398,8 +398,10 @@ cd agent && npm run doctor   # ตรวจ JHCIS connection + schema
 - หลัง apply migrations 0012–0014 มี snapshot เดิมที่ policy enforcement ยัง inactive (`active revision = 0`,
   ไม่มี active date), ไม่มี historical backfill และ controlled rollout Phase 4/4 ยังไม่เริ่ม
   ดู [สถานะ Production ที่ตรวจล่าสุด](docs/DEPLOYMENT.md#production-closeout-2026-12-11) ก่อนดำเนินการ
-- release/tag ที่เผยแพร่แล้ว `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20` และ `v1.1.21` เป็น immutable;
-  `v1.1.17` ยังเป็น local/unpublished Dev build และ `v1.1.21` คือ current patch release
+- release/tag ที่เผยแพร่แล้วทั้งหมดเป็น immutable รวม `v1.1.16`, `v1.1.18`, `v1.1.19`, `v1.1.20`
+  และ `v1.1.21` ส่วน `v1.1.17` ยังเป็น local/unpublished Dev build
+- `v1.1.21` เป็น patch ที่อ้างถึงใน snapshot เดิม สถานะรุ่นปัจจุบันและผลตรวจรับ For-dev
+  อยู่ใน [บันทึกปิดรุ่น v1.1.24](docs/DEPLOYMENT.md#v1124-release-closeout-2026-12-13)
 
 การแก้เอกสารต้องทำตาม [Documentation Preservation](AGENTS.md#documentation-preservation)
 ใน AGENTS.md เก็บรายละเอียดและประวัติในไฟล์เดิม และตรวจ diff กับ baseline ก่อน commit

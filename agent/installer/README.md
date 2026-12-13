@@ -112,5 +112,9 @@ For a new installation, enter the database settings and enrollment token in
 uses the same provider configuration and operational controls.
 
 Publish the installer, component manifest and all four named component
-assets together. Keep the published v1.1.24 release out of Latest until
-the owner accepts the real For-dev GUI and both refreshed shortcuts.
+assets together. v1.1.24 was initially held out of Latest and promoted after
+the owner accepted the installed For-dev GUI, navigation, both refreshed
+shortcuts and System Tray behavior. The upgrade preserved the startup
+shortcut, both scheduled tasks and the original data and configuration.
+See the [release closeout](../../docs/DEPLOYMENT.md#v1124-release-closeout-2026-12-13)
+for verified hashes and the operational limits of the canary.

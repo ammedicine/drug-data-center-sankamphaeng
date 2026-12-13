@@ -228,10 +228,15 @@ The native GUI retains five bilingual pages with a compact header, centered
 content, responsive forms, and a log console that uses available space. Central
 registration and Windows maintenance remain in the lower part of Connection.
 The existing sync, verify, retry and schedule controls retain their behavior.
-The offline review uses the real CustomTkinter widgets with a synthetic bridge,
-no Agent process, and no Windows
-scheduled tasks. Run `agent/gui/preview.py` with the existing GUI Python
+The approved design handoff is kept separately at `UI-SDC-Agent-Design/`
+in the owner's project workspace. Only the approved runtime artwork is
+bundled. The offline review uses the real CustomTkinter widgets with a
+synthetic bridge, no Agent process, and no Windows scheduled tasks.
+Run `agent/gui/preview.py` with the existing GUI Python
 environment. Use `--screen registration` to open the lower section directly,
 or `--check` to exercise the widgets without staying in the preview. The
 preview does not inspect the installed Agent or its production configuration.
-The v1.1.24 release stays out of Latest until manual For-dev acceptance.
+The owner manually accepted the installed For-dev GUI, navigation, both
+shortcut icons and System Tray behavior. v1.1.24 is Latest. See the
+[release closeout](DEPLOYMENT.md#v1124-release-closeout-2026-12-13) for
+upgrade verification, hashes and the worker state.

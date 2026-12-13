@@ -7,9 +7,11 @@ JHCISDB (read-only) → Local Agent → HTTPS+HMAC → Central API (Vercel) → 
 ```
 
 Agent รุ่นเผยแพร่ล่าสุดคือ
-[v1.1.21](https://github.com/ammedicine/drug-data-center-sankamphaeng/releases/tag/v1.1.21)
-สถานะ Central, schema ถึง migration 0017, ผล For-dev canary และงาน rollout ที่เหลืออยู่ใน
-[Production closeout](docs/DEPLOYMENT.md#production-closeout-2026-12-11)
+[v1.1.24](https://github.com/ammedicine/drug-data-center-sankamphaeng/releases/tag/v1.1.24)
+รายละเอียด GUI และไอคอน Windows อยู่ใน [คู่มือ Agent](docs/AGENT.md#compact-native-ui-and-windows-shortcuts-v1124)
+ผลตรวจรับ For-dev และงาน rollout ที่เหลืออยู่ใน [บันทึกปิดรุ่น](docs/DEPLOYMENT.md#v1124-release-closeout-2026-12-13)
+ส่วน [Production closeout v1.1.21](docs/DEPLOYMENT.md#production-closeout-2026-12-11)
+เป็นหลักฐานย้อนหลังของ Central และ schema ถึง migration 0017
 
 ## เริ่มต้น
 
