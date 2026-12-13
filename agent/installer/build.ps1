@@ -218,6 +218,8 @@ Invoke-Native {
     --add-data "$customtkinterPath;customtkinter" `
     --add-data "$AppIcon;branding" `
     --add-data "$TrayMark;branding" `
+    --add-data "$(Join-Path $BrandDir 'sdc-agent-ui-art.png');branding" `
+    --add-data "$(Join-Path $BrandDir 'sdc-agent-ui-mark.png');branding" `
     --paths (Join-Path $AgentRoot "gui") `
     --hidden-import theme `
     (Join-Path $AgentRoot "gui\sdc_agent_gui.py")

@@ -26,7 +26,7 @@ import webbrowser
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from tkinter import TclError
+from tkinter import Canvas, TclError, Text, ttk
 from typing import Any, Callable
 
 import customtkinter as ctk
@@ -44,6 +44,7 @@ except ImportError:  # pragma: no cover - optional on a source checkout
 # than relying on any of them.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import theme  # noqa: E402
+import ui_art  # noqa: E402
 
 try:  # tray icon is optional so the app still opens on a machine without it
     import pystray
@@ -696,11 +697,11 @@ class AgentApp(ctk.CTk):
     """
 
     NAV = [
-        ("overview", "ภาพรวม", "◉"),
-        ("sync", "การซิงก์", "↻"),
-        ("connection", "การเชื่อมต่อ", "⇄"),
-        ("settings", "ตั้งค่า", "⚙"),
-        ("logs", "บันทึกการทำงาน", "≡"),
+        ("overview", "Overview", "ภาพรวม", "home"),
+        ("sync", "Sync", "การซิงก์", "sync"),
+        ("connection", "Connection", "การเชื่อมต่อ", "link"),
+        ("settings", "Settings", "ตั้งค่า", "settings"),
+        ("logs", "Logs", "บันทึกการทำงาน", "logs"),
     ]
 
     def __init__(self, start_in_tray: bool = False) -> None:
@@ -715,7 +716,10 @@ class AgentApp(ctk.CTk):
         self.app_version = "?"
         self.current_page = "overview"
         self.pages: dict[str, ctk.CTkFrame] = {}
-        self.nav_buttons: dict[str, ctk.CTkButton] = {}
+        self.nav_buttons: dict[str, ui_art.NavigationButton] = {}
+        self.page_insets: list[Any] = []
+        self.responsive_grids: list[tuple[Any, list[Any], tuple[int, int, int], tuple[int, ...] | None]] = []
+        self.layout_mode = None
         self._last_log = ""
 
         self.title(APP_NAME)
@@ -735,8 +739,8 @@ class AgentApp(ctk.CTk):
         self.startup_var = ctk.BooleanVar(value=True)
         self.tray_var = ctk.BooleanVar(value=True)
 
-        self._build_header()
         self._build_shell()
+        self.bind('<Configure>', self._resize_layout, add='+')
         self._load_settings_into_form()
         self._select_page("overview")
 
@@ -771,27 +775,47 @@ class AgentApp(ctk.CTk):
     # -- small building blocks --------------------------------------------------
 
     def _font(self, size_key: str, weight: str = "normal") -> ctk.CTkFont:
-        return ctk.CTkFont(size=theme.TYPE[size_key], weight=weight)
+        return ctk.CTkFont(family="Segoe UI", size=theme.TYPE[size_key], weight=weight)
 
-    def _card(self, parent: Any, title: str | None = None) -> ctk.CTkFrame:
-        """A white panel. Titles are optional so cards can nest cleanly."""
-        card = ctk.CTkFrame(parent, fg_color=theme.SURFACE, corner_radius=theme.RADIUS["md"])
+    def _card(self, parent: Any, title: str = "", glyph: str = "") -> ctk.CTkFrame:
+        card = ui_art.Card(
+            parent, fg_color=theme.SURFACE, corner_radius=theme.RADIUS["md"],
+            border_width=1, border_color=theme.LINE,
+        )
         if title:
-            ctk.CTkLabel(
-                card,
-                text=title,
-                font=self._font("section", "bold"),
-                text_color=theme.INK,
-                anchor="w",
-            ).pack(
-                fill="x",
-                padx=theme.SPACE["lg"],
-                pady=(theme.SPACE["md"], theme.SPACE["xs"]),
+            self._label(card, title, "section", bold=True, glyph=glyph).pack(
+                anchor="w", padx=14, pady=(10, 5)
             )
         return card
 
+    def _label(self, parent, text="", size="body", *, bold=False, colour=theme.INK, glyph=""):
+        return ctk.CTkLabel(
+            parent, text=f"  {text}" if glyph else text, font=self._font(size, "bold" if bold else "normal"),
+            text_color=colour, anchor="w", justify="left",
+            image=ui_art.icon(glyph, theme.AMBER, 19) if glyph else None, compound="left",
+            height={"display": 27, "title": 32, "section": 24, "metric": 27, "body": 22, "caption": 18}[size],
+        )
+
+    def _entry(self, parent, placeholder="", *, password=False, width=140):
+        return ctk.CTkEntry(
+            parent, placeholder_text=placeholder, show="*" if password else "",
+            height=theme.BUTTON_HEIGHT, corner_radius=theme.RADIUS["sm"], border_color=theme.LINE,
+            fg_color=theme.INPUT, text_color=theme.INK, font=self._font("body"),
+            width=width,
+        )
+
+    def _keyboard_button(self, button):
+        # CustomTkinter buttons use a canvas; expose it to native focus traversal.
+        canvas = button._canvas
+        canvas.configure(takefocus=True)
+        for key in ("<Return>", "<space>"):
+            canvas.bind(key, lambda _: button.invoke(), add="+")
+        canvas.bind("<FocusIn>", lambda _: button.configure(border_width=2, border_color=theme.AMBER), add="+")
+        canvas.bind("<FocusOut>", lambda _: button.configure(border_width=1, border_color=theme.LINE), add="+")
+        return button
+
     def _primary(self, parent: Any, text: str, command: Any) -> ctk.CTkButton:
-        return ctk.CTkButton(
+        return self._keyboard_button(ctk.CTkButton(
             parent,
             text=text,
             command=command,
@@ -800,10 +824,10 @@ class AgentApp(ctk.CTk):
             height=theme.BUTTON_HEIGHT,
             corner_radius=theme.RADIUS["sm"],
             font=self._font("body", "bold"),
-        )
+        ))
 
-    def _secondary(self, parent: Any, text: str, command: Any) -> ctk.CTkButton:
-        return ctk.CTkButton(
+    def _secondary(self, parent: Any, text: str, command: Any, *, width=140) -> ctk.CTkButton:
+        return self._keyboard_button(ctk.CTkButton(
             parent,
             text=text,
             command=command,
@@ -812,340 +836,360 @@ class AgentApp(ctk.CTk):
             border_width=1,
             border_color=theme.LINE,
             hover_color=theme.BRAND_SOFT,
+            width=width,
             height=theme.BUTTON_HEIGHT,
             corner_radius=theme.RADIUS["sm"],
             font=self._font("body"),
-        )
+        ))
 
     def _kv(self, parent: Any, row: int, label: str) -> ctk.CTkLabel:
         """A label/value pair on the shared grid, returning the value widget."""
-        ctk.CTkLabel(
-            parent,
-            text=label,
-            text_color=theme.MUTED,
-            font=self._font("body"),
-            anchor="w",
-        ).grid(row=row, column=0, sticky="w", pady=theme.SPACE["xs"] // 2)
-        value = ctk.CTkLabel(
-            parent, text="-", font=self._font("body"), anchor="w", text_color=theme.INK
-        )
-        value.grid(row=row, column=1, sticky="w", padx=(theme.SPACE["md"], 0))
+        self._label(parent, label, colour=theme.MUTED).grid(row=row, column=0, sticky="w", padx=(8, 0))
+        value = self._label(parent, "-")
+        value.grid(row=row, column=1, sticky="w", padx=(10, 8))
         return value
 
     # -- shell ------------------------------------------------------------------
 
-    def _build_header(self) -> None:
-        header = ctk.CTkFrame(self, fg_color=theme.SIDEBAR, corner_radius=0, height=64)
+    def _build_header(self, parent) -> None:
+        header = ctk.CTkFrame(parent, fg_color=theme.HEADER, corner_radius=0)
         header.pack(fill="x")
-        header.pack_propagate(False)
-        header.grid_columnconfigure(1, weight=1)
-
-        mark = brand_mark()
-        self.header_brand = ctk.CTkImage(mark, size=(28, 28)) if mark else None
-        ctk.CTkLabel(
-            header,
-            text="ศูนย์ข้อมูลการใช้ยา อำเภอสันกำแพง",
-            image=self.header_brand,
-            compound="left",
-            text_color="white",
-            font=self._font("display", "bold"),
-            anchor="w",
-        ).grid(row=0, column=0, sticky="w", padx=(theme.SPACE["xl"], theme.SPACE["md"]))
-
-        # Facility, pcucode and version together: who this machine speaks for,
-        # and which build is speaking - the two questions asked first when a
-        # รพ.สต. reports a problem.
-        self.facility_label = ctk.CTkLabel(
-            header,
-            text="ยังไม่ได้ลงทะเบียนกับศูนย์กลาง",
-            text_color=theme.SIDEBAR_TEXT,
-            font=self._font("body"),
-            anchor="w",
+        header.grid_columnconfigure(0, weight=1)
+        titles = ctk.CTkFrame(header, fg_color="transparent")
+        titles.grid(row=0, column=0, sticky="ew", padx=20, pady=(7, 0))
+        self.header_title = self._label(
+            titles, "ศูนย์ข้อมูลการใช้ยา อำเภอสันกำแพง", "display", bold=True
         )
-        self.facility_label.grid(row=0, column=1, sticky="w")
-
-        self.version_label = ctk.CTkLabel(
-            header,
-            text="เวอร์ชัน ...",
-            text_color=theme.SIDEBAR_TEXT,
-            font=self._font("body"),
-            anchor="e",
-        )
-        self.version_label.grid(row=0, column=2, sticky="e", padx=theme.SPACE["xl"])
+        self.header_title.pack(fill="x")
+        self._label(
+            titles, "ระบบเชื่อมต่อและส่งข้อมูล JHCIS ไปยังศูนย์กลาง", "caption", colour=theme.MUTED
+        ).pack(anchor="w")
+        badges = ctk.CTkFrame(header, fg_color="transparent")
+        badges.grid(row=0, column=1, padx=(0, 20), pady=(7, 0), sticky="e")
+        self.worker_badge = self._label(badges, size="caption", bold=True)
+        self.worker_badge.configure(height=24, corner_radius=12, padx=9, fg_color=theme.STATUS_SURFACE)
+        self.worker_badge.pack(side="left", padx=(0, 8))
+        self.version_label = self._label(badges, "เวอร์ชัน ...", "caption", bold=True, colour=theme.MUTED)
+        self.version_label.configure(height=24, corner_radius=12, padx=9, fg_color=theme.VERSION_SURFACE)
+        self.version_label.pack(side="left")
+        self.header_badges = badges
+        self.facility_label = self._label(header, "ยังไม่ได้ลงทะเบียนกับศูนย์กลาง", "caption", colour=theme.MUTED)
+        self.facility_label.grid(row=2, column=0, columnspan=2, sticky="ew", padx=20, pady=(0, 6))
+        ctk.CTkFrame(header, height=1, fg_color=theme.LINE).grid(row=3, column=0, columnspan=2, sticky="ew")
 
     def _build_shell(self) -> None:
-        shell = ctk.CTkFrame(self, fg_color="transparent")
-        shell.pack(fill="both", expand=True)
-        shell.grid_columnconfigure(1, weight=1)
-        shell.grid_rowconfigure(0, weight=1)
-
-        sidebar = ctk.CTkFrame(
-            shell, fg_color=theme.SIDEBAR, corner_radius=0, width=theme.SIDEBAR_WIDTH
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+        self.sidebar = ctk.CTkFrame(self, fg_color=theme.SIDEBAR, corner_radius=0, width=theme.SIDEBAR_WIDTH)
+        self.sidebar.grid(row=0, column=0, sticky="nsw")
+        self.sidebar.pack_propagate(False)
+        ctk.CTkLabel(
+            self.sidebar, text="SDC Agent", image=ui_art.decoration("mark"), compound="left",
+            font=self._font("display", "bold"), text_color=theme.SURFACE, anchor="w",
+        ).pack(fill="x", padx=13, pady=(20, 1))
+        self._label(
+            self.sidebar, "Sankamphaeng Drug Data Center", "caption", colour=theme.SIDEBAR_TEXT
+        ).pack(fill="x", padx=13, pady=(0, 20))
+        ctk.CTkLabel(self.sidebar, text="", image=ui_art.decoration("sidebar")).place(
+            relx=0.5, rely=1, anchor="s"
         )
-        sidebar.grid(row=0, column=0, sticky="nsw")
-        sidebar.grid_propagate(False)
-
-        for index, (key, label, glyph) in enumerate(self.NAV):
-            button = ctk.CTkButton(
-                sidebar,
-                text=f"  {glyph}   {label}",
-                anchor="w",
-                command=lambda k=key: self._select_page(k),
-                fg_color="transparent",
-                hover_color=theme.SIDEBAR_ACTIVE,
-                text_color=theme.SIDEBAR_TEXT,
-                corner_radius=theme.RADIUS["sm"],
-                height=theme.NAV_ITEM_HEIGHT,
-                font=self._font("body"),
-            )
-            button.pack(
-                fill="x",
-                padx=theme.SPACE["md"],
-                pady=(theme.SPACE["md"] if index == 0 else theme.SPACE["xs"], 0),
-            )
+        for key, title, label, glyph in self.NAV:
+            button = ui_art.NavigationButton(self.sidebar, title, label, glyph, lambda k=key: self._select_page(k))
+            button.pack(fill="x", padx=13, pady=(0, 7))
             self.nav_buttons[key] = button
 
-        self.content = ctk.CTkFrame(shell, fg_color="transparent")
-        self.content.grid(row=0, column=1, sticky="nsew")
-        self.content.grid_columnconfigure(0, weight=1)
-        self.content.grid_rowconfigure(0, weight=1)
-
+        workspace = ctk.CTkFrame(self, fg_color="transparent")
+        workspace.grid(row=0, column=1, sticky="nsew")
+        self._build_header(workspace)
+        scroll = ctk.CTkFrame(workspace, fg_color="transparent")
+        scroll.pack(fill="both", expand=True)
+        scroll.grid_columnconfigure(0, weight=1)
+        scroll.grid_rowconfigure(0, weight=1)
+        self.content = Canvas(scroll, bg=theme.CANVAS, highlightthickness=0, takefocus=True)
+        self.content.grid(row=0, column=0, sticky="nsew")
+        self.page_windows = {}
+        self.page_positions = {}
+        self.page_scroll_region = None
+        self.page_scrollbar = ttk.Scrollbar(scroll, orient="vertical", command=self.content.yview)
+        self.content.configure(yscrollcommand=self.page_scrollbar.set)
+        self.content.bind("<Configure>", self._size_page)
+        for key, amount, unit in (
+            ("<Prior>", -1, "pages"), ("<Next>", 1, "pages"),
+            ("<Up>", -1, "units"), ("<Down>", 1, "units"),
+        ):
+            self.content.bind(key, lambda _, n=amount, u=unit: self.content.yview_scroll(n, u))
+        self.bind("<MouseWheel>", self._scroll_page, add="+")
         for key, builder in (
-            ("overview", self._page_overview),
-            ("sync", self._page_sync),
-            ("connection", self._page_connection),
-            ("settings", self._page_settings),
+            ("overview", self._page_overview), ("sync", self._page_sync),
+            ("connection", self._page_connection), ("settings", self._page_settings),
             ("logs", self._page_logs),
         ):
-            page = ctk.CTkFrame(self.content, fg_color="transparent")
-            page.grid(row=0, column=0, sticky="nsew")
-            builder(page)
+            page = ctk.CTkFrame(self.content, fg_color=theme.CANVAS, corner_radius=0)
             self.pages[key] = page
+            builder(page)
+            self.page_windows[key] = self.content.create_window(0, 0, anchor="n", window=page, state="hidden")
+            page.bind("<Configure>", self._size_page, add="+")
 
     def _select_page(self, key: str) -> None:
+        if self.current_page != key:
+            self.page_positions[self.current_page] = self.content.yview()[0]
         self.current_page = key
-        self.pages[key].tkraise()
+        for name, item in self.page_windows.items():
+            self.content.itemconfigure(item, state="normal" if name == key else "hidden")
+        self._size_page()
+        self.content.yview_moveto(self.page_positions.get(key, 0))
         for nav_key, button in self.nav_buttons.items():
-            selected = nav_key == key
-            button.configure(
-                fg_color=theme.SIDEBAR_ACTIVE if selected else "transparent",
-                text_color="white" if selected else theme.SIDEBAR_TEXT,
-                font=self._font("body", "bold" if selected else "normal"),
-            )
+            button.select(nav_key == key)
 
-    def _page_title(self, parent: Any, text: str, subtitle: str) -> None:
-        ctk.CTkLabel(
-            parent, text=text, font=self._font("title", "bold"), text_color=theme.INK, anchor="w"
-        ).pack(fill="x", padx=theme.SPACE["xl"], pady=(theme.SPACE["lg"], 0))
-        ctk.CTkLabel(
-            parent, text=subtitle, font=self._font("caption"), text_color=theme.MUTED, anchor="w"
-        ).pack(fill="x", padx=theme.SPACE["xl"], pady=(2, theme.SPACE["md"]))
+    def _size_page(self, _event=None):
+        item = self.page_windows.get(self.current_page)
+        if item is None:
+            return
+        viewport_width, viewport_height = self.content.winfo_width(), self.content.winfo_height()
+        width = theme.content_width(self.current_page, viewport_width, self._get_window_scaling())
+        page = self.pages[self.current_page]
+        content_height = page.winfo_reqheight()
+        height = max(viewport_height, content_height) if self.current_page == "logs" else 0
+        if (int(self.content.itemcget(item, "width")), int(self.content.itemcget(item, "height"))) != (width, height):
+            self.content.itemconfigure(item, width=width, height=height)
+        center = viewport_width / 2
+        if self.content.coords(item) != [center, 0]:
+            self.content.coords(item, center, 0)
+        overflow = content_height > viewport_height
+        if overflow and not self.page_scrollbar.winfo_manager():
+            self.page_scrollbar.grid(row=0, column=1, sticky="ns")
+        elif not overflow and self.page_scrollbar.winfo_manager():
+            self.page_scrollbar.grid_remove()
+        region = (0, 0, viewport_width, max(viewport_height, content_height))
+        if region != self.page_scroll_region:
+            self.page_scroll_region = region
+            self.content.configure(scrollregion=region)
+
+    def _scroll_page(self, event):
+        widget = event.widget
+        while widget is not None and widget is not self.content:
+            if isinstance(widget, Text):
+                return
+            widget = getattr(widget, "master", None)
+        if widget is self.content:
+            self.content.yview_scroll(-1 if event.delta > 0 else 1, "units")
+            return "break"
+
+    def _resize_layout(self, event) -> None:
+        if event.widget is not self:
+            return
+        width = self._reverse_window_scaling(event.width)
+        mode = 0 if width > 1000 else 1 if width > 720 else 2
+        if self.layout_mode == mode:
+            return
+        self.layout_mode = mode
+        self.header_title.configure(wraplength=(490, 385, 340)[mode])
+        self.header_badges.grid_configure(row=0 if mode == 0 else 1, column=1 if mode == 0 else 0,
+                                           sticky="e" if mode == 0 else "w", padx=20, pady=(3, 3))
+        for widget in self.page_insets:
+            widget.pack_configure(padx=(24, 16, 12)[mode])
+        for parent, cells, columns, weights in self.responsive_grids:
+            self._place_tiles(parent, cells, columns[mode], weights)
+        self._place_log_toolbar(mode == 2)
+        # Wrap labels within the minimum column width of each layout band.
+        status_wrap = (178, 115, 360)[mode]
+        for widgets in self.status_cards.values():
+            widgets["value"].configure(wraplength=status_wrap)
+            widgets["detail"].configure(wraplength=status_wrap)
+        for value in self.hero_facts.values():
+            value.configure(wraplength=(145, 185, 175)[mode])
+        self.after_idle(self._size_page)
+
+    def _place_tiles(self, parent, cells, columns, weights=None):
+        for index in range(len(cells)):
+            weight = (weights[index] if weights and columns > 1 else 1) if index < columns else 0
+            parent.grid_columnconfigure(index, weight=weight, uniform="tile")
+        for index, cell in enumerate(cells):
+            cell.grid(row=index // columns, column=index % columns, sticky="nsew",
+                      padx=(0 if index % columns == 0 else 6, 0 if index % columns == columns - 1 else 6),
+                      pady=(0, theme.SECTION_GAP if index // columns < (len(cells) - 1) // columns else 0))
+
+    def _tiles(self, parent, cells, columns, *, weights=None):
+        self.responsive_grids.append((parent, cells, columns, weights))
+        self._place_tiles(parent, cells, columns[0], weights)
+
+    def _page_title(self, parent: Any, title: str, label: str, subtitle: str) -> None:
+        heading = ctk.CTkFrame(parent, fg_color="transparent")
+        heading.pack(fill="x", padx=24, pady=(10, theme.SECTION_GAP))
+        self.page_insets.append(heading)
+        row = ctk.CTkFrame(heading, fg_color="transparent")
+        row.pack(fill="x")
+        self._label(row, title, "title", bold=True).pack(side="left")
+        self._label(row, f"  ·  {label}", "section", bold=True, colour=theme.MUTED).pack(side="left")
+        self._label(heading, subtitle, "caption", colour=theme.MUTED).pack(anchor="w")
+
+    def _page_body(self, page):
+        body = ctk.CTkFrame(page, fg_color="transparent")
+        body.pack(fill="both", expand=True, padx=24, pady=(0, theme.SECTION_GAP))
+        self.page_insets.append(body)
+        return body
+
+    def _progress_row(self, parent):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", padx=14, pady=(6, 6))
+        bar = ctk.CTkProgressBar(row, height=12, fg_color="#d0d7e1", progress_color=theme.BRAND)
+        bar.set(0)
+        percent = self._label(row, "0%", bold=True)
+        percent.pack(side="right", padx=(12, 0))
+        bar.pack(side="left", fill="x", expand=True)
+        return bar, percent
+
+    def _metric_cards(self, parent):
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=(theme.SECTION_GAP, 0))
+        cells = []
+        labels = []
+        for glyph, colour in (
+            ("logs", theme.MUTED), ("send", theme.MUTED), ("check", theme.OK),
+            ("x", theme.DANGER), ("hourglass", theme.WARN),
+        ):
+            card = self._card(row)
+            cells.append(card)
+            ctk.CTkLabel(card, text="", image=ui_art.icon(glyph, colour, 21), width=21).pack(
+                side="left", padx=(12, 8), pady=8)
+            detail = ctk.CTkFrame(card, fg_color="transparent")
+            detail.pack(side="left", fill="x", expand=True, pady=7)
+            caption = self._label(detail, size="caption", colour=theme.MUTED)
+            caption.pack(anchor="w")
+            value = self._label(detail, "-", "metric", bold=True, colour=colour)
+            value.pack(anchor="w")
+            labels.append((caption, value))
+        self._tiles(row, cells, (5, 3, 2))
+        return labels
+
+    def _hero(self, body, title):
+        card = self._card(body)
+        card.pack(fill="x")
+        ctk.CTkLabel(card, text="", image=ui_art.decoration("sync")).place(relx=1, x=-2, y=2, anchor="ne")
+        self._label(card, title, "section", bold=True, glyph="sync").pack(anchor="w", padx=14, pady=(9, 2))
+        return card
 
     # -- pages ------------------------------------------------------------------
 
     def _page_overview(self, page: Any) -> None:
-        """
-        Everything that matters, without scrolling: are the links up, what is
-        the current run doing, and when did data last arrive.
-        """
-        self._page_title(page, "ภาพรวม", "สถานะการเชื่อมต่อและการซิงก์ข้อมูลของเครื่องนี้")
-
-        body = ctk.CTkFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=theme.SPACE["xl"], pady=(0, theme.SPACE["lg"]))
-        body.grid_columnconfigure((0, 1, 2), weight=1, uniform="status")
-        body.grid_rowconfigure(2, weight=1)
-
-        self.status_cards: dict[str, dict[str, Any]] = {}
-        layouts = (
-            ("jhcis", 0, 0, 1, False),
-            ("central", 0, 1, 1, False),
-            ("worker", 0, 2, 1, False),
-            ("control", 1, 0, 3, True),
-        )
-        for key, row, column, columnspan, optional in layouts:
-            card = self._card(body)
-            card.grid(
-                row=row,
-                column=column,
-                columnspan=columnspan,
-                sticky="nsew",
-                padx=(0 if column == 0 else theme.SPACE["md"], 0),
-                pady=(theme.SPACE["md"], 0) if row else 0,
-            )
-            head = ctk.CTkFrame(card, fg_color="transparent")
-            head.pack(fill="x", padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], 0))
-            dot = ctk.CTkLabel(head, text="●", font=self._font("body"), text_color=theme.MUTED)
-            dot.pack(side="left", padx=(0, theme.SPACE["sm"]))
-            name = ctk.CTkLabel(
-                head, text="", font=self._font("caption"), text_color=theme.MUTED, anchor="w"
-            )
-            name.pack(side="left")
-            value = ctk.CTkLabel(
-                card, text="-", font=self._font("section", "bold"), anchor="w", text_color=theme.INK
-            )
-            value.pack(fill="x", padx=theme.SPACE["lg"], pady=(theme.SPACE["xs"], 0))
-            detail = ctk.CTkLabel(
-                card,
-                text="",
-                font=self._font("caption"),
-                text_color=theme.MUTED,
-                anchor="w",
-                justify="left",
-            )
-            detail.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
-            self.status_cards[key] = {
-                "card": card,
-                "optional": optional,
-                "dot": dot,
-                "name": name,
-                "value": value,
-                "detail": detail,
-            }
+        self._page_title(page, "Overview", "ภาพรวม", "ภาพรวมสถานะการเชื่อมต่อและการส่งข้อมูลของเครื่องนี้")
+        body = self._page_body(page)
+        row = ctk.CTkFrame(body, fg_color="transparent")
+        row.pack(fill="x", pady=(0, theme.SECTION_GAP))
+        self.status_cards = {}
+        cells = []
+        for key, glyph in (("jhcis", "link"), ("central", "database"), ("worker", "activity"), ("control", "layers")):
+            optional = key == "control"
             if optional:
+                # render_status_items retains ownership of the optional card visibility.
+                card = self._card(row)
+                card.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(theme.SECTION_GAP, 0))
                 card.grid_remove()
+            else:
+                card = self._card(row)
+                cells.append(card)
+            ctk.CTkLabel(card, text="", image=ui_art.icon(glyph, theme.MUTED, 27), width=27).pack(
+                side="left", anchor="n", padx=(13, 9), pady=13)
+            detail = ctk.CTkFrame(card, fg_color="transparent")
+            detail.pack(side="left", fill="x", expand=True, pady=14, padx=(0, 9))
+            name = self._label(detail, size="caption", bold=True)
+            name.pack(anchor="w")
+            line = ctk.CTkFrame(detail, fg_color="transparent")
+            line.pack(fill="x")
+            dot = self._label(line, "●", "caption", colour=theme.MUTED)
+            dot.pack(side="left", padx=(0, 5))
+            value = self._label(line, "-", bold=True)
+            value.pack(side="left", fill="x", expand=True)
+            desc = self._label(detail, size="caption", colour=theme.MUTED)
+            desc.pack(fill="x")
+            self.status_cards[key] = {"card": card, "optional": optional, "dot": dot,
+                                      "name": name, "value": value, "detail": desc}
+        self._tiles(row, cells, (3, 3, 1))
 
-        # The current sync is the loudest thing on the page by design.
-        sync_card = self._card(body, "การซิงก์รอบปัจจุบัน")
-        sync_card.grid(
-            row=2, column=0, columnspan=3, sticky="nsew", pady=(theme.SPACE["md"], 0)
-        )
-
-        self.sync_headline = ctk.CTkLabel(
-            sync_card, text="พร้อมทำงาน", font=self._font("title", "bold"), anchor="w"
-        )
-        self.sync_headline.pack(fill="x", padx=theme.SPACE["lg"])
-
-        self.sync_range = ctk.CTkLabel(
-            sync_card,
-            text="ยังไม่ได้เลือกช่วง",
-            font=self._font("body"),
-            text_color=theme.MUTED,
-            anchor="w",
-        )
-        self.sync_range.pack(fill="x", padx=theme.SPACE["lg"], pady=(2, theme.SPACE["sm"]))
-
-        bar_row = ctk.CTkFrame(sync_card, fg_color="transparent")
-        bar_row.pack(fill="x", padx=theme.SPACE["lg"])
-        bar_row.grid_columnconfigure(0, weight=1)
-        self.progress = ctk.CTkProgressBar(
-            bar_row, height=12, progress_color=theme.BRAND, corner_radius=theme.RADIUS["sm"]
-        )
-        self.progress.set(0)
-        self.progress.grid(row=0, column=0, sticky="ew")
-        self.progress_percent = ctk.CTkLabel(
-            bar_row, text="0%", font=self._font("body", "bold"), text_color=theme.INK, width=48
-        )
-        self.progress_percent.grid(row=0, column=1, padx=(theme.SPACE["md"], 0))
-
-        counters = ctk.CTkFrame(sync_card, fg_color="transparent")
-        counters.pack(fill="x", padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], 0))
-        counters.grid_columnconfigure(tuple(range(5)), weight=1, uniform="counter")
-        self.counter_labels: list[tuple[ctk.CTkLabel, ctk.CTkLabel]] = []
-        for column in range(5):
-            caption = ctk.CTkLabel(
-                counters, text="", font=self._font("caption"), text_color=theme.MUTED, anchor="w"
-            )
-            caption.grid(row=0, column=column, sticky="w")
-            value = ctk.CTkLabel(
-                counters, text="-", font=self._font("section", "bold"), anchor="w",
-                text_color=theme.INK,
-            )
-            value.grid(row=1, column=column, sticky="w")
-            self.counter_labels.append((caption, value))
-
-        timing = ctk.CTkFrame(sync_card, fg_color="transparent")
-        timing.pack(fill="x", padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], theme.SPACE["md"]))
-        self.sync_timing = ctk.CTkLabel(
-            timing, text="", font=self._font("caption"), text_color=theme.MUTED, anchor="w"
-        )
-        self.sync_timing.pack(fill="x")
-
-        summary = ctk.CTkFrame(body, fg_color="transparent")
-        summary.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(theme.SPACE["md"], 0))
-        summary.grid_columnconfigure((0, 1, 2), weight=1, uniform="summary")
-        self.summary_labels: dict[str, ctk.CTkLabel] = {}
-        for column, (key, label) in enumerate(
-            (
-                ("last_sync", "ซิงก์สำเร็จล่าสุด"),
-                ("watermark", "ข้อมูลล่าสุดถึงวันที่"),
-                ("next_sync", "รอบอัตโนมัติถัดไป"),
-            )
+        hero = self._hero(body, "การซิงก์ข้อมูล (รอบปัจจุบัน)")
+        self.sync_headline = self._label(hero, "พร้อมทำงาน", bold=True)
+        self.sync_headline.pack(anchor="w", padx=14)
+        self.sync_range = self._label(hero, "ยังไม่ได้เลือกช่วง", "caption", colour=theme.MUTED)
+        self.sync_range.pack(anchor="w", padx=14)
+        self.progress, self.progress_percent = self._progress_row(hero)
+        facts = ctk.CTkFrame(hero, fg_color="transparent")
+        facts.pack(fill="x", padx=14, pady=(0, 4))
+        cells = []
+        self.hero_facts = {}
+        for key, glyph, caption in (
+            ("source", "database", "แหล่งข้อมูล"), ("range", "calendar", "ช่วงข้อมูล"),
+            ("phase", "layers", "สถานะรอบ"), ("next_sync", "clock", "การซิงก์อัตโนมัติ"),
         ):
-            cell = self._card(summary)
-            cell.grid(
-                row=0, column=column, sticky="ew", padx=(0 if column == 0 else theme.SPACE["md"], 0)
-            )
-            ctk.CTkLabel(
-                cell, text=label, font=self._font("caption"), text_color=theme.MUTED, anchor="w"
-            ).pack(fill="x", padx=theme.SPACE["lg"], pady=(theme.SPACE["md"], 0))
-            value = ctk.CTkLabel(
-                cell, text="-", font=self._font("section", "bold"), anchor="w", text_color=theme.INK
-            )
-            value.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
+            cell = ctk.CTkFrame(facts, fg_color=theme.INPUT, corner_radius=8)
+            cells.append(cell)
+            self._label(cell, caption, "caption", colour=theme.MUTED, glyph=glyph).pack(anchor="w", padx=8)
+            value = self._label(cell, "JHCIS" if key == "source" else "-", "caption", bold=True)
+            value.pack(fill="x", padx=8, pady=(0, 3))
+            self.hero_facts[key] = value
+        self._tiles(facts, cells, (4, 2, 2))
+        self.sync_timing = self._label(hero, size="caption", colour=theme.MUTED)
+        self.sync_timing.pack(anchor="w", padx=14, pady=(0, 8))
+        self.counter_labels = self._metric_cards(body)
+
+        summary = self._card(body)
+        summary.pack(fill="x", pady=theme.SECTION_GAP, ipady=6)
+        cells = []
+        self.summary_labels = {}
+        for key, label in (
+            ("last_sync", "ซิงก์สำเร็จล่าสุด"), ("watermark", "ข้อมูลล่าสุดถึงวันที่"),
+            ("next_sync", "รอบอัตโนมัติถัดไป"),
+        ):
+            cell = ctk.CTkFrame(summary, fg_color="transparent")
+            cells.append(cell)
+            self._label(cell, label, "caption", colour=theme.MUTED).pack(anchor="w", padx=12)
+            value = self._label(cell, "-", "caption", bold=True)
+            value.pack(anchor="w", padx=12)
             self.summary_labels[key] = value
+        self._tiles(summary, cells, (3, 3, 1))
 
         actions = ctk.CTkFrame(body, fg_color="transparent")
-        actions.grid(row=3, column=0, columnspan=3, sticky="ew", pady=(theme.SPACE["md"], 0))
+        actions.pack(fill="x")
         self.sync_button = self._primary(
             actions, "ซิงก์เดี๋ยวนี้", lambda: self._run_async(["sync"], "กำลังซิงก์ข้อมูล...")
         )
-        self.sync_button.pack(side="left")
         self.verify_button = self._secondary(
             actions, "ตรวจสอบความครบถ้วน", lambda: self._run_async(["verify"], "กำลังตรวจสอบ...")
         )
-        self.verify_button.pack(side="left", padx=theme.SPACE["sm"])
         self.retry_button = self._secondary(
             actions, "ส่งข้อมูลค้างอีกครั้ง", lambda: self._run_async(["retry"], "กำลังส่งข้อมูลค้าง...")
         )
-        self.retry_button.pack(side="left")
-        self.action_hint = ctk.CTkLabel(
-            actions, text="", font=self._font("caption"), text_color=theme.MUTED
-        )
-        self.action_hint.pack(side="left", padx=theme.SPACE["md"])
+        self._tiles(actions, [self.sync_button, self.verify_button, self.retry_button], (3, 3, 1))
+        self.action_hint = self._label(body, size="caption", colour=theme.MUTED)
+        self.action_hint.pack(anchor="w")
 
     def _page_sync(self, page: Any) -> None:
-        self._page_title(page, "การซิงก์", "รายละเอียดรอบปัจจุบันและผลการซิงก์ล่าสุด")
-
-        body = ctk.CTkFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=theme.SPACE["xl"], pady=(0, theme.SPACE["lg"]))
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(1, weight=1)
-
-        detail = self._card(body, "รอบปัจจุบัน")
-        detail.grid(row=0, column=0, sticky="ew")
-        grid = ctk.CTkFrame(detail, fg_color="transparent")
-        grid.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
-        grid.grid_columnconfigure(1, weight=1)
-        self.detail_labels = {
-            key: self._kv(grid, row, label)
-            for row, (key, label) in enumerate(
-                (
-                    ("phase", "สถานะ"),
-                    ("range", "ช่วงวันที่รับบริการ"),
-                    ("batch", "รหัสรอบ"),
-                    ("expected", "พบใน JHCIS"),
-                    ("extracted", "อ่านแล้ว"),
-                    ("uploaded", "ส่งออกแล้ว"),
-                    ("accepted", "ศูนย์กลางรับแล้ว"),
-                    ("rejected", "ปฏิเสธ"),
-                    ("queue", "คิวรอส่ง"),
-                    ("started", "เริ่มเมื่อ"),
-                )
-            )
-        }
-
-        recent = self._card(body, "ผลการทำงานล่าสุด")
-        recent.grid(row=1, column=0, sticky="nsew", pady=(theme.SPACE["md"], 0))
+        self._page_title(page, "Sync", "การซิงก์", "รายละเอียดรอบปัจจุบันและผลการซิงก์ล่าสุด")
+        body = self._page_body(page)
+        detail = self._hero(body, "รอบปัจจุบัน")
+        self.sync_progress, self.sync_percent = self._progress_row(detail)
+        columns = ctk.CTkFrame(detail, fg_color="transparent")
+        columns.pack(fill="x", padx=14, pady=(0, 12))
+        cells = []
+        self.detail_labels = {}
+        for fields in (
+            (("phase", "สถานะ"), ("range", "ช่วงวันที่รับบริการ"), ("batch", "รหัสรอบ"), ("started", "เริ่มเมื่อ")),
+            (("expected", "พบใน JHCIS"), ("extracted", "อ่านแล้ว"), ("uploaded", "ส่งออกแล้ว"),
+             ("accepted", "ศูนย์กลางรับแล้ว"), ("rejected", "ปฏิเสธ"), ("queue", "คิวรอส่ง")),
+        ):
+            grid = ctk.CTkFrame(columns, fg_color=theme.INPUT)
+            grid.grid_columnconfigure(1, weight=1)
+            for row, (key, label) in enumerate(fields):
+                self.detail_labels[key] = self._kv(grid, row, label)
+            cells.append(grid)
+        self._tiles(columns, cells, (2, 2, 1))
+        self.sync_counter_labels = self._metric_cards(body)
+        recent = self._card(body, "ผลการทำงานล่าสุด", "logs")
+        recent.pack(fill="both", expand=True, pady=(theme.SECTION_GAP, 0))
         self.recent_box = ctk.CTkTextbox(
-            recent,
-            height=120,
-            font=ctk.CTkFont(family="Consolas", size=theme.TYPE["caption"]),
-            fg_color=theme.CANVAS,
-            border_width=0,
+            recent, height=80, font=ctk.CTkFont(family="Consolas", size=theme.TYPE["caption"]),
+            fg_color=theme.INPUT, border_width=0,
         )
-        self.recent_box.pack(
-            fill="both", expand=True, padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"])
-        )
+        self.recent_box.pack(fill="both", expand=True, padx=14, pady=(0, 12))
 
     def _page_connection(self, page: Any) -> None:
         """
@@ -1153,76 +1197,51 @@ class AgentApp(ctk.CTk):
         they get different panels and their own test buttons - it must never be
         ambiguous which one a button is about to talk to.
         """
-        self._page_title(page, "การเชื่อมต่อ", "ตั้งค่าปลายทาง JHCIS และการลงทะเบียนกับศูนย์กลาง")
-
-        body = ctk.CTkScrollableFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=theme.SPACE["xl"], pady=(0, theme.SPACE["lg"]))
-        body.grid_columnconfigure(0, weight=1)
-
-        jhcis = self._card(body, "ฐานข้อมูล JHCIS (เก็บไว้ในเครื่องนี้เท่านั้น)")
+        self._page_title(page, "Connection", "การเชื่อมต่อ", "ตั้งค่าปลายทาง JHCIS และการลงทะเบียนกับศูนย์กลาง")
+        body = self._page_body(page)
+        jhcis = self._card(body, "ฐานข้อมูล JHCIS (เก็บไว้ในเครื่องนี้เท่านั้น)", "database")
         jhcis.pack(fill="x")
-        form = ctk.CTkFrame(jhcis, fg_color="transparent")
-        form.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["sm"]))
-        form.grid_columnconfigure(1, weight=1)
-
-        self.env_entries: dict[str, ctk.CTkEntry] = {}
-        fields = [
-            ("JHCIS_DB_HOST", "เครื่องฐานข้อมูล (IP)", "192.168.1.10"),
-            ("JHCIS_DB_PORT", "พอร์ต", "3306"),
-            ("JHCIS_DB_DATABASE", "ชื่อฐานข้อมูล", "jhcisdb"),
-            ("JHCIS_DB_USER", "ผู้ใช้ (สิทธิ์อ่านอย่างเดียว)", "readonly"),
-            ("JHCIS_DB_PASSWORD", "รหัสผ่าน", ""),
-        ]
-        for row, (key, label, placeholder) in enumerate(fields):
-            ctk.CTkLabel(
-                form,
-                text=label,
-                text_color=theme.MUTED,
-                font=self._font("body"),
-                anchor="w",
-                width=theme.LABEL_WIDTH,
-            ).grid(row=row, column=0, sticky="w", pady=theme.SPACE["xs"])
-            entry = ctk.CTkEntry(
-                form,
-                placeholder_text=placeholder,
-                show="*" if key.endswith("PASSWORD") else "",
-                height=32,
-                corner_radius=theme.RADIUS["sm"],
-                border_color=theme.LINE,
-            )
-            entry.grid(row=row, column=1, sticky="ew", pady=theme.SPACE["xs"])
-            self.env_entries[key] = entry
+        self.env_entries = {}
+        for fields, weights in (
+            ((("JHCIS_DB_HOST", "เครื่องฐานข้อมูล (IP)", "192.168.1.10"),
+              ("JHCIS_DB_PORT", "พอร์ต", "3306")), (3, 1)),
+            ((("JHCIS_DB_DATABASE", "ชื่อฐานข้อมูล", "jhcisdb"),
+              ("JHCIS_DB_USER", "ผู้ใช้ (สิทธิ์อ่านอย่างเดียว)", "readonly")), (1, 1)),
+        ):
+            form = ctk.CTkFrame(jhcis, fg_color="transparent")
+            form.pack(fill="x", padx=14, pady=(0, 6))
+            cells = []
+            for key, label, placeholder in fields:
+                cell = ctk.CTkFrame(form, fg_color="transparent")
+                cells.append(cell)
+                self._label(cell, label, "caption", bold=True, colour=theme.INK_SOFT).pack(anchor="w")
+                self.env_entries[key] = self._entry(cell, placeholder)
+                self.env_entries[key].pack(fill="x")
+            self._tiles(form, cells, (2, 2, 1), weights=weights)
+        password = ctk.CTkFrame(jhcis, fg_color="transparent")
+        password.pack(fill="x", padx=14, pady=(0, 8))
+        self._label(password, "รหัสผ่าน", "caption", bold=True, colour=theme.INK_SOFT).pack(anchor="w")
+        self.env_entries["JHCIS_DB_PASSWORD"] = self._entry(password, password=True)
+        self.env_entries["JHCIS_DB_PASSWORD"].pack(fill="x")
 
         jhcis_actions = ctk.CTkFrame(jhcis, fg_color="transparent")
-        jhcis_actions.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
-        self._secondary(jhcis_actions, "บันทึกและทดสอบการเชื่อมต่อ JHCIS", self._test_jhcis).pack(
+        jhcis_actions.pack(fill="x", padx=14, pady=(0, 12))
+        self._primary(jhcis_actions, "บันทึกและทดสอบการเชื่อมต่อ JHCIS", self._test_jhcis).pack(
             side="left"
         )
-        self.jhcis_hint = ctk.CTkLabel(
-            jhcis_actions, text="", font=self._font("caption"), text_color=theme.MUTED
-        )
-        self.jhcis_hint.pack(side="left", padx=theme.SPACE["md"])
+        self.jhcis_hint = self._label(jhcis_actions, size="caption", colour=theme.MUTED)
+        self.jhcis_hint.pack(side="left", fill="x", expand=True, padx=(8, 0))
 
-        central = self._card(body, "ศูนย์กลาง (Central)")
-        central.pack(fill="x", pady=(theme.SPACE["md"], 0))
+        central = self._card(body, "ศูนย์กลาง (Central)", "cloud")
+        central.pack(fill="x", pady=(theme.SECTION_GAP, 0))
+        address = ctk.CTkFrame(central, fg_color="transparent")
+        address.pack(fill="x", padx=14, pady=(0, 6))
+        self._label(address, "ที่อยู่ศูนย์กลาง", "caption", bold=True, colour=theme.INK_SOFT).pack(anchor="w")
+        self.env_entries["CENTRAL_API_URL"] = self._entry(address, "https://")
+        self.env_entries["CENTRAL_API_URL"].pack(fill="x")
         cgrid = ctk.CTkFrame(central, fg_color="transparent")
-        cgrid.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["sm"]))
+        cgrid.pack(fill="x", padx=14, pady=(0, 6))
         cgrid.grid_columnconfigure(1, weight=1)
-
-        ctk.CTkLabel(
-            cgrid,
-            text="ที่อยู่ศูนย์กลาง",
-            text_color=theme.MUTED,
-            font=self._font("body"),
-            anchor="w",
-            width=theme.LABEL_WIDTH,
-        ).grid(row=0, column=0, sticky="w", pady=theme.SPACE["xs"])
-        central_entry = ctk.CTkEntry(
-            cgrid, placeholder_text="https://", height=32, corner_radius=theme.RADIUS["sm"],
-            border_color=theme.LINE,
-        )
-        central_entry.grid(row=0, column=1, sticky="ew", pady=theme.SPACE["xs"])
-        self.env_entries["CENTRAL_API_URL"] = central_entry
 
         self.central_labels = {
             key: self._kv(cgrid, row, label)
@@ -1233,7 +1252,7 @@ class AgentApp(ctk.CTk):
         }
 
         enroll_row = ctk.CTkFrame(central, fg_color="transparent")
-        enroll_row.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
+        enroll_row.pack(fill="x", padx=14, pady=(0, 12))
         ctk.CTkLabel(
             enroll_row,
             text="รหัสลงทะเบียน (ขอจากผู้ดูแลระบบ ใช้ได้ครั้งเดียว)",
@@ -1243,22 +1262,17 @@ class AgentApp(ctk.CTk):
         ).pack(fill="x", pady=(0, theme.SPACE["xs"]))
         row = ctk.CTkFrame(enroll_row, fg_color="transparent")
         row.pack(fill="x")
-        self.token_entry = ctk.CTkEntry(
-            row, placeholder_text="ENR-...", height=32, corner_radius=theme.RADIUS["sm"],
-            border_color=theme.LINE,
-        )
+        self.token_entry = self._entry(row, "ENR-...")
         self.token_entry.pack(side="left", fill="x", expand=True)
-        self._primary(row, "ลงทะเบียนกับศูนย์กลาง", self._enroll).pack(
-            side="left", padx=(theme.SPACE["sm"], 0)
-        )
+        self._primary(row, "ลงทะเบียนกับศูนย์กลาง", self._enroll).pack(side="left", padx=(8, 0))
 
         # Time and updates: both are about this PC keeping itself usable
         # without anyone driving out to it, and both are read-only here - the
         # buttons only ask a task that already exists to run now.
-        upkeep = self._card(body, "เวลาเครื่องและการอัปเดต")
-        upkeep.pack(fill="x", pady=(theme.SPACE["md"], 0))
+        upkeep = self._card(body, "เวลาเครื่องและการอัปเดต", "clock")
+        upkeep.pack(fill="x", pady=(theme.SECTION_GAP, 0))
         ugrid = ctk.CTkFrame(upkeep, fg_color="transparent")
-        ugrid.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["sm"]))
+        ugrid.pack(fill="x", padx=14, pady=(0, 8))
         ugrid.grid_columnconfigure(1, weight=1)
         self.upkeep_labels = {
             key: self._kv(ugrid, row, label)
@@ -1274,14 +1288,12 @@ class AgentApp(ctk.CTk):
         }
 
         upkeep_row = ctk.CTkFrame(upkeep, fg_color="transparent")
-        upkeep_row.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
-        self._secondary(upkeep_row, "ซิงก์เวลา Windows", self._sync_windows_time).pack(side="left")
-        self._secondary(upkeep_row, "ตรวจสอบอัปเดตตอนนี้", self._check_updates).pack(
-            side="left", padx=(theme.SPACE["sm"], 0)
-        )
-        self._secondary(
-            upkeep_row, "เปิดการตั้งค่าเวลา Windows", self._open_time_settings
-        ).pack(side="left", padx=(theme.SPACE["sm"], 0))
+        upkeep_row.pack(fill="x", padx=14, pady=(0, 12))
+        self._tiles(upkeep_row, [
+            self._secondary(upkeep_row, "ซิงก์เวลา Windows", self._sync_windows_time),
+            self._secondary(upkeep_row, "ตรวจสอบอัปเดตตอนนี้", self._check_updates),
+            self._secondary(upkeep_row, "เปิดการตั้งค่าเวลา Windows", self._open_time_settings),
+        ], (3, 3, 1))
 
         self.connection_hint = ctk.CTkLabel(
             body, text="", font=self._font("caption"), text_color=theme.MUTED, anchor="w"
@@ -1290,102 +1302,79 @@ class AgentApp(ctk.CTk):
 
     def _page_settings(self, page: Any) -> None:
         """Schedule and Windows behaviour only - no connection fields here."""
-        self._page_title(page, "ตั้งค่า", "ตารางการซิงก์อัตโนมัติและพฤติกรรมของโปรแกรม")
-
-        body = ctk.CTkFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=theme.SPACE["xl"], pady=(0, theme.SPACE["lg"]))
+        self._page_title(page, "Settings", "ตั้งค่า", "ตารางการซิงก์อัตโนมัติและพฤติกรรมของโปรแกรม")
+        body = self._page_body(page)
         body.grid_columnconfigure(0, weight=1)
 
-        schedule = self._card(body, "ตารางการซิงก์อัตโนมัติ")
+        schedule = self._card(body, "ตารางการซิงก์อัตโนมัติ", "calendar")
         schedule.grid(row=0, column=0, sticky="ew")
-        grid = ctk.CTkFrame(schedule, fg_color="transparent")
-        grid.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
-        grid.grid_columnconfigure(1, weight=1)
-
         ctk.CTkSwitch(
-            grid,
-            text="ซิงก์อัตโนมัติ",
-            variable=self.auto_var,
-            progress_color=theme.BRAND,
-            font=self._font("body"),
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(theme.SPACE["xs"], theme.SPACE["sm"]))
-
-        ctk.CTkLabel(
-            grid, text="ทุก ๆ", text_color=theme.MUTED, font=self._font("body"), anchor="w",
-            width=theme.LABEL_WIDTH,
-        ).grid(row=1, column=0, sticky="w", pady=theme.SPACE["xs"])
+            schedule, text="ซิงก์อัตโนมัติ", variable=self.auto_var,
+            progress_color=theme.BRAND, font=self._font("body"),
+        ).pack(anchor="w", padx=14, pady=(0, 5))
+        grid = ctk.CTkFrame(schedule, fg_color="transparent")
+        grid.pack(anchor="w", padx=14, pady=(0, 12))
+        interval = ctk.CTkFrame(grid, fg_color="transparent")
+        self._label(interval, "ทุก ๆ", "caption", bold=True, colour=theme.INK_SOFT).pack(anchor="w")
         self.interval_menu = ctk.CTkOptionMenu(
-            grid,
+            interval,
             values=["15 นาที", "30 นาที", "1 ชั่วโมง", "3 ชั่วโมง", "12 ชั่วโมง", "วันละครั้ง", "ไม่ใช้"],
-            fg_color=theme.BRAND,
-            button_color=theme.BRAND,
-            button_hover_color=theme.BRAND_HOVER,
-            font=self._font("body"),
+            fg_color=theme.INPUT, text_color=theme.INK, button_color=theme.VERSION_SURFACE,
+            button_hover_color=theme.LINE, font=self._font("body"), height=theme.BUTTON_HEIGHT,
+            width=154,
         )
-        self.interval_menu.grid(row=1, column=1, sticky="w", pady=theme.SPACE["xs"])
+        self.interval_menu.pack(anchor="w")
+        times = ctk.CTkFrame(grid, fg_color="transparent")
+        self._label(times, "หรือเวลาที่กำหนด", "caption", bold=True, colour=theme.INK_SOFT).pack(anchor="w")
+        self.times_entry = self._entry(times, "08:00, 16:30", width=224)
+        self.times_entry.pack(anchor="w")
+        self._label(times, "ใส่เวลาแบบ 24 ชั่วโมง คั่นด้วยจุลภาค", "caption", colour=theme.MUTED).pack(anchor="w")
+        self._tiles(grid, [interval, times], (2, 2, 1))
 
-        ctk.CTkLabel(
-            grid, text="หรือเวลาที่กำหนด", text_color=theme.MUTED, font=self._font("body"),
-            anchor="w", width=theme.LABEL_WIDTH,
-        ).grid(row=2, column=0, sticky="w", pady=theme.SPACE["xs"])
-        self.times_entry = ctk.CTkEntry(
-            grid, placeholder_text="08:00, 16:30", height=32,
-            corner_radius=theme.RADIUS["sm"], border_color=theme.LINE,
-        )
-        self.times_entry.grid(row=2, column=1, sticky="ew", pady=theme.SPACE["xs"])
-        ctk.CTkLabel(
-            grid,
-            text="ใส่เวลาแบบ 24 ชั่วโมง คั่นด้วยจุลภาค",
-            text_color=theme.MUTED,
-            font=self._font("caption"),
-            anchor="w",
-        ).grid(row=3, column=1, sticky="w")
-
-        windows = self._card(body, "การทำงานร่วมกับ Windows")
-        windows.grid(row=1, column=0, sticky="ew", pady=(theme.SPACE["md"], 0))
+        windows = self._card(body, "การทำงานร่วมกับ Windows", "windows")
+        windows.grid(row=1, column=0, sticky="ew", pady=(theme.SECTION_GAP, 0))
         wbody = ctk.CTkFrame(windows, fg_color="transparent")
-        wbody.pack(fill="x", padx=theme.SPACE["lg"], pady=(0, theme.SPACE["md"]))
+        wbody.pack(fill="x", padx=14, pady=(0, 12))
         ctk.CTkSwitch(
             wbody,
             text="เปิดโปรแกรมอัตโนมัติเมื่อเริ่มเครื่อง",
             variable=self.startup_var,
             progress_color=theme.BRAND,
             font=self._font("body"),
-        ).pack(anchor="w", pady=theme.SPACE["xs"])
+        ).pack(anchor="w", pady=(0, 4))
         ctk.CTkSwitch(
             wbody,
             text="ย่อลงถาดระบบเมื่อปิดหน้าต่าง (โปรแกรมยังทำงานต่อ)",
             variable=self.tray_var,
             progress_color=theme.BRAND,
             font=self._font("body"),
-        ).pack(anchor="w", pady=theme.SPACE["xs"])
+        ).pack(anchor="w")
 
         save_row = ctk.CTkFrame(body, fg_color="transparent")
-        save_row.grid(row=2, column=0, sticky="ew", pady=(theme.SPACE["md"], 0))
-        self._primary(save_row, "บันทึกการตั้งค่า", self._save_settings).pack(side="left")
+        save_row.grid(row=2, column=0, sticky="ew", pady=(theme.SECTION_GAP, 0))
+        save = self._keyboard_button(ui_art.GradientButton(
+            save_row, "บันทึกการตั้งค่า", command=self._save_settings, width=154,
+            height=theme.BUTTON_HEIGHT, corner_radius=theme.RADIUS["sm"], font=self._font("body", "bold"),
+        ))
+        save.pack(side="left")
         self.settings_hint = ctk.CTkLabel(
             save_row, text="", font=self._font("caption"), text_color=theme.OK
         )
         self.settings_hint.pack(side="left", padx=theme.SPACE["md"])
 
     def _page_logs(self, page: Any) -> None:
-        self._page_title(page, "บันทึกการทำงาน", "บันทึกล่าสุดของโปรแกรมในเครื่องนี้")
-
-        body = ctk.CTkFrame(page, fg_color="transparent")
-        body.pack(fill="both", expand=True, padx=theme.SPACE["xl"], pady=(0, theme.SPACE["lg"]))
-        body.grid_columnconfigure(0, weight=1)
-        body.grid_rowconfigure(1, weight=1)
-
+        self._page_title(page, "Logs", "บันทึกการทำงาน", "บันทึกล่าสุดของโปรแกรมในเครื่องนี้")
+        body = self._page_body(page)
         controls = ctk.CTkFrame(body, fg_color="transparent")
-        controls.grid(row=0, column=0, sticky="ew", pady=(0, theme.SPACE["sm"]))
+        controls.pack(fill="x", pady=(0, theme.SECTION_GAP))
 
-        ctk.CTkLabel(
-            controls, text="ระดับ", text_color=theme.MUTED, font=self._font("body")
-        ).pack(side="left", padx=(0, theme.SPACE["sm"]))
+        level_group = ctk.CTkFrame(controls, fg_color="transparent")
+        self._label(level_group, "ระดับ", colour=theme.MUTED).pack(side="left", padx=(0, 7))
         self.log_level = ctk.CTkOptionMenu(
-            controls,
+            level_group,
             values=["ทั้งหมด", "เฉพาะ ERROR", "ERROR + WARN"],
-            width=160,
+            width=142,
+            height=theme.BUTTON_HEIGHT,
             fg_color=theme.SURFACE,
             text_color=theme.INK,
             button_color=theme.LINE,
@@ -1395,24 +1384,46 @@ class AgentApp(ctk.CTk):
         )
         self.log_level.pack(side="left")
 
-        self._secondary(
-            controls, "เปิดโฟลเดอร์บันทึก", lambda: webbrowser.open(str(data_dir() / "logs"))
-        ).pack(side="left", padx=theme.SPACE["sm"])
-        self._secondary(controls, "คัดลอกข้อผิดพลาดล่าสุด", self._copy_last_error).pack(side="left")
-        self.log_hint = ctk.CTkLabel(
-            controls, text="", font=self._font("caption"), text_color=theme.MUTED
+        self.log_toolbar = (
+            level_group,
+            self._secondary(controls, "เปิดโฟลเดอร์บันทึก", lambda: webbrowser.open(str(data_dir() / "logs")),
+                            width=0),
+            self._secondary(controls, "คัดลอกข้อผิดพลาดล่าสุด", self._copy_last_error, width=0),
         )
-        self.log_hint.pack(side="left", padx=theme.SPACE["md"])
-
+        self._place_log_toolbar(False)
+        self.log_hint = self._label(body, size="caption", colour=theme.WARN)
+        self.log_hint.pack(anchor="w")
+        console = self._card(body)
+        console.pack(fill="both", expand=True)
+        heading = self._label(console, "Agent log", "caption", bold=True, colour=theme.INK_SOFT, glyph="logs")
+        heading.configure(fg_color=theme.VERSION_SURFACE)
+        heading.pack(fill="x", padx=2, pady=2)
+        columns = ctk.CTkFrame(console, fg_color="transparent")
+        columns.pack(fill="x", padx=18, pady=(2, 3))
+        for text, width in (("เวลา", 67), ("ระดับ", 47), ("เหตุการณ์", 75)):
+            label = self._label(columns, text, "caption", bold=True, colour=theme.MUTED)
+            label.configure(width=width)
+            label.pack(side="left")
         self.log_box = ctk.CTkTextbox(
-            body,
-            height=240,
+            console,
+            height=150,
             font=ctk.CTkFont(family="Consolas", size=theme.TYPE["caption"]),
             fg_color=theme.SURFACE,
             border_width=0,
             corner_radius=theme.RADIUS["md"],
+            padx=4,
         )
-        self.log_box.grid(row=1, column=0, sticky="nsew")
+        self.log_box.pack(fill="both", expand=True, padx=2, pady=(0, 2))
+        self.log_box.tag_config("INFO", background="#dcecff", foreground="#1d5794")
+        self.log_box.tag_config("WARN", background="#fff0c9", foreground="#805100")
+        self.log_box.tag_config("ERROR", background="#ffe4e8", foreground="#a5213e")
+        self.log_box.tag_config("alternate", background=theme.INPUT)
+
+    def _place_log_toolbar(self, stacked):
+        for index, widget in enumerate(self.log_toolbar):
+            row = 1 if stacked and index else 0
+            column = index - 1 if row else index
+            widget.grid(row=row, column=column, sticky="w", padx=(0, 8), pady=(6 if row else 0, 0))
 
     # -- behaviour --------------------------------------------------------------
 
@@ -1439,6 +1450,13 @@ class AgentApp(ctk.CTk):
             self._last_log = content
             self.log_box.delete("1.0", "end")
             self.log_box.insert("1.0", content)
+            for number, line in enumerate(content.splitlines(), 1):
+                if number % 2 == 0:
+                    self.log_box.tag_add("alternate", f"{number}.0", f"{number}.end+1c")
+                level_match = re.match(r"^\d{2}:\d{2}:\d{2}\s+(INFO|WARN|ERROR)\b", line)
+                if level_match:
+                    left, right = level_match.span(1)
+                    self.log_box.tag_add(level_match[1], f"{number}.{left}", f"{number}.{right}")
             self.log_box.see("end")
 
     def _load_settings_into_form(self) -> None:
@@ -1790,6 +1808,11 @@ class AgentApp(ctk.CTk):
         now = datetime.now(timezone.utc)
         cards = theme.system_status(status, credential, worker_running, self.worker_error, now)
         render_status_items(self.status_cards, cards)
+        worker = next(card for card in cards if card.key == "worker")
+        self.worker_badge.configure(
+            text=f"●  {worker.label} · {worker.text}", text_color=theme.TONE_COLOURS[worker.tone],
+            fg_color=theme.STATUS_SURFACE if worker.tone == "ok" else theme.VERSION_SURFACE,
+        )
 
         view = theme.sync_view(status)
         self._set_tray_state(theme.tray_status(status, cards, worker_running, self.worker_error, view.active))
@@ -1800,9 +1823,16 @@ class AgentApp(ctk.CTk):
         self.sync_range.configure(text=f"ช่วงวันที่รับบริการ  {view.range_text}")
         self.progress.set(view.progress)
         self.progress_percent.configure(text=view.percent_text)
-        for (caption, value), (label, text) in zip(self.counter_labels, view.counters):
-            caption.configure(text=label)
-            value.configure(text=text)
+        self.sync_progress.set(view.progress)
+        self.sync_percent.configure(text=view.percent_text)
+        for bar in (self.progress, self.sync_progress):
+            bar.configure(progress_color=theme.BRAND if view.progress else "#d0d7e1")
+        self.hero_facts["range"].configure(text=view.range_text)
+        self.hero_facts["phase"].configure(text=view.headline[:80])
+        for metrics in (self.counter_labels, self.sync_counter_labels):
+            for (caption, value), (label, text) in zip(metrics, view.counters):
+                caption.configure(text=label)
+                value.configure(text=text)
         self.sync_timing.configure(
             text=(
                 f"เริ่มเมื่อ {view.started_text} · ใช้เวลา {view.elapsed_text}"
@@ -1832,6 +1862,8 @@ class AgentApp(ctk.CTk):
                 else theme.next_sync_text(settings, state, status=status)
             )
         )
+
+        self.hero_facts["next_sync"].configure(text=self.summary_labels["next_sync"].cget("text"))
 
         self.detail_labels["phase"].configure(text=view.headline[:80])
         self.detail_labels["range"].configure(text=view.range_text)

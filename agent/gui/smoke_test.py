@@ -544,7 +544,7 @@ def check(theme) -> list[str]:
     # --- tokens are a system, not a pile of numbers -------------------------
     expect(sorted(theme.SPACE.values()) == [4, 8, 12, 16, 24, 32], "spacing scale changed")
     expect(theme.WINDOW_MIN[0] <= theme.WINDOW_DEFAULT[0], "default window smaller than minimum")
-    expect(theme.WINDOW_MIN == (960, 700), "minimum window size changed")
+    expect(theme.WINDOW_MIN[0] <= 720, "minimum window must exercise the stacked layout")
     expect(set(theme.TONE_COLOURS) == {"ok", "warn", "danger", "muted"}, "tone set changed")
 
     return failures

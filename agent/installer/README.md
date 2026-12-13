@@ -95,3 +95,22 @@ For visual review, compare the five tray states at 16, 20 and 24 pixels
 against light and dark taskbars. Local preview sizes approximate 100%,
 125% and 150% DPI. Native scaling and an actual installer upgrade remain
 review steps for an isolated Windows test machine.
+
+## v1.1.24 — Compact GUI and refreshed shortcuts
+
+The Windows installer packages the approved ICO separately for Desktop and
+Start Menu shortcuts. The icon filename incorporates its content digest so
+Windows resolves a new icon location when the artwork changes. Existing
+installer-managed shortcuts are refreshed in place and keep the Agent EXE as
+their target. A fresh installation still offers the optional Desktop shortcut.
+The app, tray icon, launch arguments, installation path and task names retain
+their existing roles.
+
+Upgrade over the existing Agent to preserve enrollment and ProgramData.
+For a new installation, enter the database settings and enrollment token in
+**Connection**, then configure the schedule in **Settings**. The compact GUI
+uses the same provider configuration and operational controls.
+
+Publish the installer, component manifest and all four named component
+assets together. Keep the published v1.1.24 release out of Latest until
+the owner accepts the real For-dev GUI and both refreshed shortcuts.

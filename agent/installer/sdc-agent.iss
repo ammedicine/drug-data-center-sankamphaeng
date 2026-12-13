@@ -13,6 +13,9 @@
 #define AppPublisher "สำนักงานสาธารณสุขอำเภอสันกำแพง"
 #define AppExe "SDCAgent.exe"
 #define BuildDir "..\build"
+#define BrandIcon "..\gui\branding\sdc-agent.ico"
+; Windows caches shell icons by location. Change the path when the artwork changes.
+#define ShortcutIcon "sdc-agent-" + Copy(GetSHA256OfFile(SourcePath + BrandIcon), 1, 16) + ".ico"
 
 [Setup]
 AppId={{8E2C1F4A-6D33-4B77-9E51-2C6A7B0D9A11}
@@ -28,7 +31,7 @@ OutputBaseFilename=SDCAgent-Setup-{#AppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-SetupIconFile=..\gui\branding\sdc-agent.ico
+SetupIconFile={#BrandIcon}
 ; ต้องใช้สิทธิ์ผู้ดูแลเพราะติดตั้งลง Program Files และสร้างโฟลเดอร์ข้อมูลส่วนกลาง
 PrivilegesRequired=admin
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -62,6 +65,7 @@ Name: "desktopicon"; Description: "สร้างไอคอนบนหน้
 [Files]
 ; หน้าจอ + ตัว agent + Node runtime แบบพกพา (เครื่องปลายทางไม่ต้องติดตั้งอะไรเพิ่ม)
 Source: "{#BuildDir}\gui\SDCAgent.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#BrandIcon}"; DestDir: "{app}"; DestName: "{#ShortcutIcon}"; Flags: ignoreversion
 Source: "{#BuildDir}\app\agent.js";     DestDir: "{app}\app"; Flags: ignoreversion
 Source: "{#BuildDir}\runtime\node.exe"; DestDir: "{app}\runtime"; Flags: ignoreversion
 Source: "..\.env.example";              DestDir: "{app}"; DestName: ".env"; Flags: onlyifdoesntexist
@@ -99,9 +103,9 @@ Type: files; Name: "{autodesktop}\โปรแกรมเชื่อมข้�
 Type: filesandordirs; Name: "{commonprograms}\โปรแกรมเชื่อมข้อมูล JHCIS"
 
 [Icons]
-Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"; IconIndex: 0
+Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#ShortcutIcon}"
 Name: "{group}\ถอนการติดตั้ง"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#AppExe}"; IconIndex: 0; Tasks: desktopicon
+Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; IconFilename: "{app}\{#ShortcutIcon}"; Check: ShouldWriteDesktopShortcut
 ; --tray: เริ่มพร้อม Windows แบบย่อลงถาดระบบ ไม่รบกวนหน้าจอเจ้าหน้าที่
 ; {commonstartup} ไม่ใช่ {userstartup} เพราะตัวติดตั้งรันด้วยสิทธิ์ผู้ดูแล ถ้าใช้
 ; per-user ทางลัดจะไปอยู่ใน Startup ของบัญชีผู้ดูแลที่กดติดตั้ง ไม่ใช่ของเจ้าหน้าที่
@@ -129,6 +133,13 @@ Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime"
 
 [Code]
+
+function ShouldWriteDesktopShortcut(): Boolean;
+begin
+  { Keep the Desktop task optional on fresh installs and refresh an existing shortcut in place. }
+  Result := WizardIsTaskSelected('desktopicon') or
+    FileExists(ExpandConstant('{autodesktop}\{#AppName}.lnk'));
+end;
 // ---------------------------------------------------------------------------
 // การติดตั้งทับเวอร์ชันเก่า
 //

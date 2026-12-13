@@ -215,3 +215,23 @@ The symbol carries a distinct badge and Thai status label for online,
 offline, syncing, paused, or error, using the same evidence as the GUI.
 The Agent retains its existing AppId, installation and ProgramData paths,
 and scheduled task names. See [packaging and validation](../agent/installer/README.md#sdc-agent-branding-v1123-phase-2).
+
+### Compact native UI and Windows shortcuts (v1.1.24)
+
+The v1.1.23 shortcut description above records that release's installer. The
+v1.1.24 installer packages the same approved ICO separately and uses a filename
+derived from the artwork hash. Desktop and Start Menu shortcuts keep targeting
+`SDCAgent.exe`. The Desktop task remains optional on a fresh install; an
+existing Desktop shortcut is refreshed in place during an upgrade.
+
+The native GUI retains five bilingual pages with a compact header, centered
+content, responsive forms, and a log console that uses available space. Central
+registration and Windows maintenance remain in the lower part of Connection.
+The existing sync, verify, retry and schedule controls retain their behavior.
+The offline review uses the real CustomTkinter widgets with a synthetic bridge,
+no Agent process, and no Windows
+scheduled tasks. Run `agent/gui/preview.py` with the existing GUI Python
+environment. Use `--screen registration` to open the lower section directly,
+or `--check` to exercise the widgets without staying in the preview. The
+preview does not inspect the installed Agent or its production configuration.
+The v1.1.24 release stays out of Latest until manual For-dev acceptance.

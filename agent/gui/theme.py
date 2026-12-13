@@ -26,37 +26,41 @@ from typing import Any
 #: One scale, used everywhere. Anything not on it is a mistake.
 SPACE = {"xs": 4, "sm": 8, "md": 12, "lg": 16, "xl": 24, "xxl": 32}
 
-RADIUS = {"sm": 6, "md": 10, "lg": 14}
+RADIUS = {"sm": 8, "md": 12, "lg": 14}
 
 # ------------------------------------------------------------------ type scale
 
 #: Sizes only. Weights are chosen at the call site because CustomTkinter builds
 #: fonts lazily and a shared CTkFont cannot exist before the root window does.
 TYPE = {
-    "display": 20,  # window title in the header
-    "title": 16,  # page heading
-    "section": 13,  # card heading
-    "body": 12,
+    "display": 19,
+    "title": 25,
+    "section": 16,
+    "body": 14,
     "caption": 11,
-    "metric": 22,  # the large numbers on the overview
+    "metric": 23,
 }
 
 # ---------------------------------------------------------------------- colour
 
-BRAND = "#0b8377"
+BRAND = "#0d827c"
 BRAND_HOVER = "#0a6a61"
 BRAND_SOFT = "#e6f5f3"
 
-INK = "#17252f"
-INK_SOFT = "#3d4f5c"
-MUTED = "#5b6b7c"
+INK = "#111c30"
+INK_SOFT = "#45576b"
+MUTED = "#64748b"
 
 SURFACE = "#ffffff"
-CANVAS = "#f4f7f9"
-SIDEBAR = "#12313a"
-SIDEBAR_ACTIVE = "#1b4a56"
+CANVAS = "#f2f5fa"
+SIDEBAR = "#10343d"
 SIDEBAR_TEXT = "#cfe3e6"
-LINE = "#e3e8ee"
+LINE = "#dfe6ed"
+INPUT = "#f9fbfd"
+HEADER = "#fafcff"
+AMBER = "#e07e18"
+STATUS_SURFACE = "#e7f2ec"
+VERSION_SURFACE = "#e9eef5"
 
 OK = "#157f4b"
 WARN = "#97650a"
@@ -68,16 +72,21 @@ TONE_COLOURS = {"ok": OK, "warn": WARN, "danger": DANGER, "muted": MUTED}
 
 # ------------------------------------------------------------------ dimensions
 
-WINDOW_DEFAULT = (1100, 720)
-#: Chosen from the layout rather than picked out of the air: the overview needs
-#: 626px below the 64px header, so anything shorter than this would clip the
-#: page that is supposed to be readable at a glance.
-WINDOW_MIN = (960, 700)
-SIDEBAR_WIDTH = 208
-NAV_ITEM_HEIGHT = 40
-BUTTON_HEIGHT = 38
+WINDOW_DEFAULT = (1200, 760)
+#: At the minimum size, the workspace stacks cards and scrolls independently.
+WINDOW_MIN = (680, 480)
+SIDEBAR_WIDTH = 200
+BUTTON_HEIGHT = 34
+SECTION_GAP = 12
+CONTENT_WIDTH = 1080
+PAGE_WIDTHS = {"connection": 940, "settings": 900}
 INPUT_WIDTH = 320
 LABEL_WIDTH = 150
+
+
+def content_width(page: str, available: int, scale: float) -> int:
+    """Clamp the page to its logical maximum at the current Windows scale."""
+    return min(available, round(PAGE_WIDTHS.get(page, CONTENT_WIDTH) * scale))
 
 #: Must match STALE_AFTER_SECONDS in src/lib/shared/agent-status.ts. A link
 #: whose last acknowledgement is older than this is shown as stale, never as
